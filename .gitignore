@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Ambientes virtuais
+venv/
+.venv/
+env/
+
+# Credenciais
+.env
+.env.*
+.streamlit/secrets.toml
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+*.kdbx
+
+# Dados gerados, backups e temporários
+dados_locais/
+backup/
+tmp/
+*.zip
+*.log
+
+# Configuração do editor
+*.code-workspace
