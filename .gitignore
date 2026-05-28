@@ -1,0 +1,19 @@
+# Pastas de dados locais e backups
+backup/
+dados_locais/
+
+# Arquivos compactados
+*.zip
+
+# Cache e arquivos compilados do Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Ambientes virtuais Python (caso você crie um depois)
+venv/
+.venv/
+env/
+
+# Variáveis de ambiente (senhas, chaves de API, etc.)
+.env
