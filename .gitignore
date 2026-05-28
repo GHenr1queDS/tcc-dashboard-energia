@@ -1,4 +1,14 @@
-# Pastas de dados locais e backups
+# Pastas que você quer ocultar agora
+PG_TCC/
+bibliografias/
+
+# Arquivos específicos para ocultar
+PG_TCC-modelo.pdf
+gerar_ons_otimizado.html
+teste.py
+teste_ia.py
+
+# Pastas de dados locais e backups anteriores
 backup/
 dados_locais/
 
@@ -10,10 +20,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Ambientes virtuais Python (caso você crie um depois)
+# Ambientes virtuais e configurações
 venv/
 .venv/
 env/
-
-# Variáveis de ambiente (senhas, chaves de API, etc.)
 .env
