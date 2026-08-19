@@ -1,400 +1,235 @@
-import streamlit as st
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from pathlib import Path
+
+import numpy as np
 import pandas as pd
 import plotly.express as px
-import qrcode
-import io
-import numpy as np
-import os
-from datetime import datetime
-from streamlit_autorefresh import st_autorefresh
-from PIL import Image
-from sklearn.ensemble import RandomForestRegressor
+import plotly.graph_objects as go
+import streamlit as st
 
 
+ROOT = Path(__file__).parent
+DATA = ROOT / "dados_locais"
+ARTIFACTS = DATA / "artefatos"
+GENERATION = ("Eólica", "Hidroelétrica", "Nuclear", "Solar", "Térmica")
+
+st.set_page_config(page_title="Inteligência Operacional ONS", page_icon="⚡", layout="wide")
 
 
-# ==========================================
-# 1. Configuração da Página (Dashboard Ativo)
-# ==========================================
-st.set_page_config(page_title="Inteligência ONS", layout="wide")
+@st.cache_data(ttl=300)
+def load_data() -> dict[str, object]:
+    required = {
+        "macro": DATA / "matriz_macro.csv",
+        "micro": DATA / "matriz_micro.csv",
+        "metrics": ARTIFACTS / "metricas_previsao.csv",
+        "backtest": ARTIFACTS / "backtest_previsao.csv",
+        "future": ARTIFACTS / "previsao_24h.csv",
+        "importance": ARTIFACTS / "importancia_variaveis.csv",
+        "cluster_validation": ARTIFACTS / "validacao_clusters.csv",
+        "centroids": ARTIFACTS / "centroides_clusters.csv",
+    }
+    missing = [str(path) for path in required.values() if not path.exists()]
+    if missing:
+        raise FileNotFoundError("\n".join(missing))
+    loaded = {name: pd.read_csv(path) for name, path in required.items()}
+    for name in ("macro", "micro", "backtest", "future"):
+        loaded[name]["din_instante"] = pd.to_datetime(loaded[name]["din_instante"], errors="coerce")
+    for name in ("quality", "manifest", "model_metadata"):
+        path = ARTIFACTS / {
+            "quality": "qualidade_dados.json",
+            "manifest": "manifesto_fontes.json",
+            "model_metadata": "metadados_modelos.json",
+        }[name]
+        loaded[name] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return loaded
 
-def gerar_qr_code(url):
-    qr = qrcode.QRCode(
-        version=1,
-        error_correction=qrcode.constants.ERROR_CORRECT_L,
-        box_size=10,
-        border=4,
-    )
-    qr.add_data(url)
-    qr.make(fit=True)
-    img = qr.make_image(fill_color="black", back_color="white")
-    
-    # ---------------------------------------------------------
-    # Cria um "arquivo falso" na memória (buffer)
-    # Salva a imagem lá dentro como PNG e extrai os bytes puros
-    # ---------------------------------------------------------
-    buffer = io.BytesIO()
-    img.save(buffer, format="PNG")
-    
-    return buffer.getvalue()
 
-# Barra Lateral para Controle do Dashboard
-st.sidebar.header("Controle de tempo")
+def br_number(value: float, decimals: int = 1) -> str:
+    if pd.isna(value):
+        return "N/D"
+    text = f"{value:,.{decimals}f}"
+    return text.replace(",", "X").replace(".", ",").replace("X", ".")
 
-# Variável dinâmica para o tempo de atualização
-tempo_minutos = st.sidebar.slider(
-    "Atualizar dados a cada (minutos):", 
-    min_value=1, 
-    max_value=60, 
-    value=5
+
+def csv_download(label: str, frame: pd.DataFrame, filename: str) -> None:
+    st.download_button(label, frame.to_csv(index=False).encode("utf-8-sig"), filename, "text/csv")
+
+
+try:
+    data = load_data()
+except FileNotFoundError as error:
+    st.error("Os artefatos analíticos ainda não foram gerados.")
+    st.code(".venv\\Scripts\\python.exe 2_processador.py --reuse-existing")
+    st.caption(f"Arquivos ausentes:\n{error}")
+    st.stop()
+
+macro: pd.DataFrame = data["macro"]
+micro: pd.DataFrame = data["micro"]
+subsystems = sorted(micro["id_subsistema"].dropna().astype(str).unique())
+
+st.sidebar.title("⚡ Controle operacional")
+subsystem = st.sidebar.selectbox("Subsistema", subsystems, index=subsystems.index("SE") if "SE" in subsystems else 0)
+region = micro[micro["id_subsistema"].astype(str) == subsystem].copy()
+region_macro = macro[macro["id_subsistema"].astype(str) == subsystem].copy()
+min_date, max_date = region["din_instante"].dt.date.min(), region["din_instante"].dt.date.max()
+period = st.sidebar.date_input("Período de análise", value=(max(min_date, max_date - timedelta(days=30)), max_date), min_value=min_date, max_value=max_date)
+if isinstance(period, tuple) and len(period) == 2:
+    start_date, end_date = period
+else:
+    start_date = end_date = period
+filtered = region[region["din_instante"].dt.date.between(start_date, end_date)].copy()
+
+load_alert = st.sidebar.slider("Alerta de fator de carga", 0.70, 1.00, 0.90, 0.01)
+ramp_alert = st.sidebar.slider("Alerta de rampa |%/h|", 1.0, 20.0, 5.0, 0.5)
+cmo_alert = st.sidebar.number_input("Alerta de CMO (R$/MWh)", min_value=0.0, value=150.0, step=10.0)
+
+st.title("Painel de Inteligência Operacional do SIN")
+st.caption("Dados abertos do ONS • modelos avaliados fora da amostra • ausência de dado preservada como ausência")
+
+latest = region["din_instante"].max()
+alerts = filtered[
+    (filtered.get("fator_carga_observado", pd.Series(index=filtered.index, dtype=float)) >= load_alert)
+    | (filtered.get("rampa_carga_pct_h", pd.Series(index=filtered.index, dtype=float)).abs() >= ramp_alert)
+    | (filtered["val_cmo"] >= cmo_alert)
+    | filtered.get("anomalia_operacional", pd.Series(False, index=filtered.index)).fillna(False)
+]
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Último dado horário", latest.strftime("%d/%m/%Y %H:%M"))
+c2.metric("Pico no período", f"{br_number(filtered['val_cargaenergiahomwmed'].max(), 0)} MW")
+c3.metric("CMO máximo", f"R$ {br_number(filtered['val_cmo'].max(), 2)}/MWh")
+c4.metric("Ocorrências de alerta", f"{len(alerts):,}".replace(",", "."))
+
+overview_tab, operation_tab, forecast_tab, cluster_tab, quality_tab = st.tabs(
+    ["Visão sistêmica", "Operação elétrica", "Previsão D+1", "Regimes operacionais", "Qualidade e origem"]
 )
 
-# Converte para milissegundos e ativa o Refresh
-intervalo_ms = tempo_minutos * 60 * 1000
-st_autorefresh(interval=intervalo_ms, key="frescounter")
+with overview_tab:
+    st.subheader("Comparação entre subsistemas")
+    comparison = micro[micro["din_instante"].dt.date.between(start_date, end_date)].groupby("id_subsistema").agg(
+        carga_media_mw=("val_cargaenergiahomwmed", "mean"),
+        pico_carga_mw=("val_cargaenergiahomwmed", "max"),
+        cmo_medio_rs_mwh=("val_cmo", "mean"),
+        cmo_maximo_rs_mwh=("val_cmo", "max"),
+    ).reset_index()
+    left, right = st.columns(2)
+    left.plotly_chart(px.bar(comparison, x="id_subsistema", y="pico_carga_mw", title="Pico de carga por subsistema", labels={"pico_carga_mw": "MW", "id_subsistema": "Subsistema"}), width="stretch")
+    right.plotly_chart(px.bar(comparison, x="id_subsistema", y="cmo_medio_rs_mwh", title="CMO médio por subsistema", labels={"cmo_medio_rs_mwh": "R$/MWh", "id_subsistema": "Subsistema"}), width="stretch")
+    st.subheader(f"Evolução diária — {subsystem}")
+    daily = filtered.set_index("din_instante").resample("1D").agg(carga_media_mw=("val_cargaenergiahomwmed", "mean"), cmo_medio=("val_cmo", "mean")).reset_index()
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=daily["din_instante"], y=daily["carga_media_mw"], name="Carga média (MW)", yaxis="y"))
+    fig.add_trace(go.Scatter(x=daily["din_instante"], y=daily["cmo_medio"], name="CMO médio (R$/MWh)", yaxis="y2"))
+    fig.update_layout(yaxis={"title": "Carga (MW)"}, yaxis2={"title": "CMO (R$/MWh)", "overlaying": "y", "side": "right"}, hovermode="x unified")
+    st.plotly_chart(fig, width="stretch")
+    csv_download("Baixar comparação em CSV", comparison, "comparacao_subsistemas.csv")
 
-st.sidebar.info(f"🔄 Próxima atualização em {tempo_minutos} min.")
-
-st.sidebar.markdown("---")
-st.sidebar.header("Acesso aos Dados")
-
-link_destino = "https://dados.ons.org.br"
-imagem_qr = gerar_qr_code(link_destino)
-st.sidebar.image(imagem_qr, caption="Acesse o Portal ONS", use_container_width=True)
-
-
-# ==========================================
-# 2. Carregamento de Dados (Ajuste o Cache)
-# ==========================================
-@st.cache_data(ttl=intervalo_ms/1000) # O cache limpa no mesmo tempo do refresh
-def carregar_dados():
-    try:
-        df_macro = pd.read_csv('dados_locais/matriz_macro.csv')
-        df_macro['din_instante'] = pd.to_datetime(df_macro['din_instante'])
-        # PADRONIZAÇÃO DE TEXTO: Evita erro de maiúscula/minúscula ou espaços
-        df_macro['nom_subsistema'] = df_macro['nom_subsistema'].str.upper().str.strip()
-        
-        df_micro = pd.read_csv('dados_locais/matriz_micro.csv')
-        df_micro['din_instante'] = pd.to_datetime(df_micro['din_instante'])
-        # PADRONIZAÇÃO DE TEXTO
-        df_micro['nom_subsistema'] = df_micro['nom_subsistema'].str.upper().str.strip()
-        
-        return df_macro, df_micro
-    except Exception:
-        st.error("FALHA: Arquivos locais não encontrados. Rode o 2_processador.py primeiro.")
-        st.stop()
-
-df_macro, df_micro = carregar_dados()
-
-# ==========================================
-# 2. Barra Lateral (Filtros Globais)
-# ==========================================
-st.sidebar.header("⚙️ Controle Operacional")
-subsistemas = df_macro['nom_subsistema'].unique()
-sub_selecionado = st.sidebar.selectbox("Selecione o Submercado", subsistemas)
-
-st.title("⚡ Painel de Inteligência: Mercado Livre de Energia")
-st.divider()
-
-# ==========================================
-# 3. Construção das Abas Visuais
-# ==========================================
-aba_macro, aba_micro = st.tabs(["📈 Visão Macro (Planejamento)", "⏱️ Visão Micro (Operação Tática)"])
-
-# ------------------------------------------
-# ABA 1: VISÃO MACRO (Longo Prazo)
-# ------------------------------------------
-with aba_macro:
-    st.markdown("### Tendência Histórica (Demanda x Custo Marginal)")
-    df_filtro_macro = df_macro[df_macro['nom_subsistema'] == sub_selecionado]
-    
-    col1, col2 = st.columns(2)
-    carga_max = df_filtro_macro['val_cargaenergiamwmed'].max()
-    cmo_max = df_filtro_macro['val_cmomediasemanal'].max()
-    
-    col1.metric("Pico de Demanda Anual (MWmed)", f"{carga_max:,.0f}".replace(',','.'))
-    col2.metric("Teto do Preço Anual (R$/MWh)", f"R$ {cmo_max:,.2f}".replace('.',','))
-    
-    # ==========================================
-    # GRÁFICO 1 MACRO
-    # ==========================================
-    fig_carga_macro = px.line(
-        df_filtro_macro, 
-        x='din_instante', 
-        y='val_cargaenergiamwmed', 
-        title="Demanda Diária da Rede",
-        labels={
-            "din_instante": "Data",
-            "val_cargaenergiamwmed": "Demanda (MWmed)"
-        }
-    )
-    fig_carga_macro.update_traces(line_color='#2ca02c') 
-    st.plotly_chart(fig_carga_macro, use_container_width=True)
-
-    # ==========================================
-    # GRÁFICO 2 MACRO
-    # ==========================================
-    fig_cmo_macro = px.line(
-        df_filtro_macro, 
-        x='din_instante', 
-        y='val_cmomediasemanal', 
-        title="Comportamento do Preço Base (CMO Semanal)",
-        labels={
-            "din_instante": "Data",
-            "val_cmomediasemanal": "Custo Marginal (R$/MWh)"
-        }
-    )
-    fig_cmo_macro.update_traces(line_color='#d62728') 
-    st.plotly_chart(fig_cmo_macro, use_container_width=True)
-
-# ------------------------------------------
-# ABA 2: VISÃO MICRO (Operação Diária)
-# ------------------------------------------
-with aba_micro:
-    st.markdown("### Volatilidade Intradiária e Curva de Carga")
-    df_filtro_micro = df_micro[df_micro['nom_subsistema'] == sub_selecionado]
-    
-    datas_disponiveis = df_filtro_micro['din_instante'].dt.date.unique()
-    
-    # TRAVA DE SEGURANÇA: Só tenta desenhar a tela se houver dados
-    if len(datas_disponiveis) == 0:
-        st.warning(f"⚠️ Não há dados intradiários disponíveis para o subsistema {sub_selecionado} nas planilhas do ONS.")
+with operation_tab:
+    selected_day = st.date_input("Dia operacional", value=max_date, min_value=min_date, max_value=max_date, key="operation_day")
+    day = region[region["din_instante"].dt.date == selected_day].copy()
+    if day.empty:
+        st.warning("Não há dados para a data selecionada.")
     else:
-        data_padrao = datas_disponiveis[-1]
-        
-        col_data, _ = st.columns([1, 3])
-        with col_data:
-            dia_selecionado = st.date_input("Analise um dia específico:", value=data_padrao, min_value=datas_disponiveis[0], max_value=datas_disponiveis[-1])
-        
-        df_dia = df_filtro_micro[df_filtro_micro['din_instante'].dt.date == dia_selecionado].copy()
-        
-        if df_dia.empty:
-            st.warning("Sem dados consolidados para esta data.")
+        energy_mwh = day["val_cargaenergiahomwmed"].sum()
+        peak_row = day.loc[day["val_cargaenergiahomwmed"].idxmax()]
+        o1, o2, o3, o4 = st.columns(4)
+        o1.metric("Energia requerida no dia", f"{br_number(energy_mwh, 0)} MWh")
+        o2.metric("Ponta de carga", f"{br_number(peak_row['val_cargaenergiahomwmed'], 0)} MW", peak_row["din_instante"].strftime("%H:%M"))
+        daily_load_factor = day["val_cargaenergiahomwmed"].mean() / day["val_cargaenergiahomwmed"].max()
+        o3.metric("Fator de carga diário", f"{br_number(daily_load_factor * 100, 1)}%")
+        o4.metric("Maior rampa", f"{br_number(day.get('rampa_carga_mw_h', pd.Series([np.nan])).abs().max(), 0)} MW/h")
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=day["din_instante"], y=day["val_cargaenergiahomwmed"], fill="tozeroy", name="Carga"))
+        fig.update_layout(title="Curva de carga horária", xaxis_title="Hora", yaxis_title="MW", hovermode="x unified")
+        st.plotly_chart(fig, width="stretch")
+        st.plotly_chart(px.line(day, x="din_instante", y="val_cmo", title="CMO semi-horário associado à hora", labels={"din_instante": "Hora", "val_cmo": "R$/MWh"}, line_shape="hv"), width="stretch")
+        available_generation = [column for column in GENERATION if column in day and day[column].notna().any()]
+        if available_generation and day[available_generation].sum(axis=1, min_count=1).notna().any():
+            st.plotly_chart(px.area(day, x="din_instante", y=available_generation, title="Composição da geração", labels={"value": "Geração (MW)", "variable": "Fonte", "din_instante": "Hora"}), width="stretch")
+            if "balanco_geracao_carga_proxy_mw" in day:
+                st.caption("O balanço geração–carga é apenas um proxy: intercâmbios entre subsistemas e perdas não estão incluídos; portanto, não representa margem de reserva.")
         else:
-            cmo_max_dia = df_dia['val_cmo'].max()
-            linha_pico = df_dia.loc[df_dia['val_cmo'].idxmax()]
-            hora_pico = linha_pico['din_instante'].strftime('%H:%M')
-            
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Preço Máximo no Dia", f"R$ {cmo_max_dia:,.2f}".replace('.',','))
-            c2.metric("Horário de Risco (Pico)", f"{hora_pico}")
-            
-            estrategia = "🔴 Racionar Produção" if cmo_max_dia > 150 else "🟢 Operação Normal"
-            c3.metric("Recomendação Tática", estrategia)
+            st.info("Geração por fonte indisponível para o dia. O painel não converte ausência em geração zero.")
+        day_alerts = day[(day.get("fator_carga_observado", 0) >= load_alert) | (day.get("rampa_carga_pct_h", 0).abs() >= ramp_alert) | (day["val_cmo"] >= cmo_alert) | day.get("anomalia_operacional", pd.Series(False, index=day.index)).fillna(False)]
+        st.subheader("Eventos definidos pelo usuário")
+        st.dataframe(day_alerts[[c for c in ("din_instante", "val_cargaenergiahomwmed", "fator_carga_observado", "rampa_carga_mw_h", "rampa_carga_pct_h", "val_cmo", "escore_anomalia_rampa", "escore_anomalia_cmo", "regime_operacional") if c in day_alerts]], width="stretch", hide_index=True)
+        csv_download("Baixar dia operacional", day, f"operacao_{subsystem}_{selected_day}.csv")
 
-            fig_carga_micro = px.area(df_dia, x='din_instante', y='val_cargaenergiahomwmed', title="Curva de Carga (Sobe e Desce das Horas)")
-            fig_carga_micro.update_traces(line_color='#1f77b4', fillcolor='rgba(31, 119, 180, 0.2)')
-            fig_carga_micro.update_xaxes(
-                tickformat="%d/%m\n%H:%M", # Formato: Dia/Mês na linha 1, Hora:Minuto na linha 2
-                dtick=3600000 * 2,         # Força a exibição de uma marcação a cada 2 horas
-                title_text="Horário da Medição"
-            )
-            fig_carga_micro.update_yaxes(title_text="Demanda (MWmed)")
-            st.plotly_chart(fig_carga_micro, use_container_width=True)
+with forecast_tab:
+    metrics = data["metrics"]
+    metrics = metrics[metrics["id_subsistema"].astype(str) == subsystem].sort_values("mae_mw")
+    st.subheader("Backtesting temporal com janelas expansivas")
+    st.caption("Todas as previsões são D+1: cada hora usa apenas informações disponíveis pelo menos 24 horas antes. R² é coeficiente de determinação, não porcentagem de acerto.")
+    st.dataframe(metrics.style.format({"mae_mw": "{:.1f}", "rmse_mw": "{:.1f}", "mape_pct": "{:.2f}%", "smape_pct": "{:.2f}%", "r2": "{:.3f}"}), width="stretch", hide_index=True)
+    backtest = data["backtest"]
+    backtest = backtest[backtest["id_subsistema"].astype(str) == subsystem].sort_values("din_instante").tail(14 * 24)
+    chart_data = backtest.melt(id_vars=["din_instante"], value_vars=[c for c in ("real_mw", "Random Forest", "Persistência 24h", "Sazonal 168h", "Média 24h/168h") if c in backtest], var_name="série", value_name="MW")
+    st.plotly_chart(px.line(chart_data, x="din_instante", y="MW", color="série", title="Últimas duas semanas do backtesting"), width="stretch")
+    future = data["future"]
+    future = future[future["id_subsistema"].astype(str) == subsystem].sort_values("din_instante")
+    champion = str(future["modelo_recomendado"].iloc[0])
+    best_mae = float(metrics.iloc[0]["mae_mw"])
+    f1, f2 = st.columns(2)
+    f1.metric("Modelo recomendado", champion)
+    f2.metric("MAE fora da amostra", f"{br_number(best_mae, 1)} MW")
+    if champion != "Random Forest":
+        st.info("O Random Forest não superou a referência sazonal neste subsistema. O painel usa automaticamente o modelo com menor MAE.")
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=future["din_instante"], y=future["limite_superior_90_mw"], line={"width": 0}, showlegend=False, hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=future["din_instante"], y=future["limite_inferior_90_mw"], fill="tonexty", fillcolor="rgba(86, 77, 185, .18)", line={"width": 0}, name="Intervalo empírico de 90%"))
+    fig.add_trace(go.Scatter(x=future["din_instante"], y=future["previsao_mw"], name=champion, line={"color": "#564db9", "width": 3}))
+    fig.update_layout(title=f"Previsão das próximas 24 horas — {champion}", yaxis_title="Carga (MW)", hovermode="x unified")
+    st.plotly_chart(fig, width="stretch")
+    importance = data["importance"]
+    importance = importance[importance["id_subsistema"].astype(str) == subsystem].sort_values("importancia", ascending=True)
+    st.plotly_chart(px.bar(importance, x="importancia", y="variavel", orientation="h", title="Importância das variáveis no modelo final"), width="stretch")
+    csv_download("Baixar previsão D+1", future, f"previsao_24h_{subsystem}.csv")
 
-            # ==========================================
-            # GRÁFICO DE FLUTUAÇÃO DE PREÇO (CMO)
-            # ==========================================
-            fig_cmo_micro = px.line(
-                df_dia, 
-                x='din_instante', 
-                y='val_cmo', 
-                title="Flutuação do Preço (R$/MWh)",
-                labels={
-                    "val_cmo": "Custo Marginal (R$/MWh)",
-                    "din_instante": "Horário da Medição"
-                }
-            )
-            fig_cmo_micro.update_traces(line_color='#ff7f0e', line_shape='hv') 
-            st.plotly_chart(fig_cmo_micro, use_container_width=True)
+with cluster_tab:
+    st.subheader("Agrupamento regional de regimes, não classificação supervisionada de risco")
+    st.caption("O número de clusters é escolhido pelo maior Silhouette entre soluções com grupo mínimo de 5%. Davies–Bouldin, Calinski–Harabasz e estabilidade ARI permanecem visíveis para auditoria.")
+    validation = data["cluster_validation"]
+    validation = validation[validation["id_subsistema"].astype(str) == subsystem]
+    selected_k = int(validation["k_selecionado"].iloc[0])
+    v1, v2 = st.columns([2, 1])
+    v1.plotly_chart(px.line(validation, x="k", y="silhouette", markers=True, title="Seleção do número de clusters"), width="stretch")
+    v2.metric("k selecionado", selected_k)
+    v2.metric("Silhouette", f"{validation.loc[validation['k'] == selected_k, 'silhouette'].iloc[0]:.3f}")
+    v2.metric("Estabilidade ARI", f"{validation.loc[validation['k'] == selected_k, 'estabilidade_ari'].iloc[0]:.3f}")
+    global_validation = data["cluster_validation"]
+    global_validation = global_validation[global_validation["id_subsistema"].astype(str) == "GLOBAL"]
+    if not global_validation.empty:
+        global_k = int(global_validation["k_selecionado"].iloc[0])
+        global_selected = global_validation[global_validation["k"] == global_k].iloc[0]
+        regional_selected = validation[validation["k"] == selected_k].iloc[0]
+        st.dataframe(pd.DataFrame([
+            {"escopo": f"Regional — {subsystem}", "k": selected_k, "silhouette": regional_selected["silhouette"], "davies_bouldin": regional_selected["davies_bouldin"], "estabilidade_ari": regional_selected["estabilidade_ari"]},
+            {"escopo": "Modelo único nacional", "k": global_k, "silhouette": global_selected["silhouette"], "davies_bouldin": global_selected["davies_bouldin"], "estabilidade_ari": global_selected["estabilidade_ari"]},
+        ]), width="stretch", hide_index=True)
+    sample = filtered.dropna(subset=["regime_operacional"] if "regime_operacional" in filtered else []).sample(min(3000, len(filtered)), random_state=42) if len(filtered) else filtered
+    if "regime_operacional" in sample:
+        st.plotly_chart(px.scatter(sample, x="val_cargaenergiahomwmed", y="val_cmo", color="regime_operacional", hover_data=["din_instante"], title="Regimes no espaço carga × CMO", labels={"val_cargaenergiahomwmed": "Carga (MW)", "val_cmo": "CMO (R$/MWh)"}), width="stretch")
+    centroids = data["centroids"]
+    centroids = centroids[centroids["id_subsistema"].astype(str) == subsystem]
+    st.subheader("Centroides em unidades físicas")
+    st.dataframe(centroids, width="stretch", hide_index=True)
 
-            # ==========================================
-            # Gráfico de Clusterização (IA)
-            # ==========================================
-            st.markdown("---")
-            st.header("Análise de Agrupamento por Inteligência Artificial (K-Means)")
-
-            # Mapeamento de cores para manter o padrão visual na TV
-            cores_cluster = {
-                "🟢 Operação Estável": "#2ecc71",
-                "🟡 Atenção": "#f1c40f",
-                "🔴 Risco / Custo Alto": "#e74c3c"
-            }
-
-            # Criando o gráfico de dispersão (Scatter Plot)
-            # Gráfico de Dispersão (IA)
-            fig_clusters = px.scatter(
-                df_dia, 
-                x='val_cargaenergiahomwmed', 
-                y='val_cmo',
-                color='status_cluster',
-                color_discrete_map=cores_cluster,
-                title="Correlação Carga vs Custo (Clusters de Operação)",
-                labels={
-                    "val_cargaenergiahomwmed": "Carga (MWmed)",
-                    "val_cmo": "Custo Marginal (R$/MWh)",
-                    "status_cluster": "Estado do Sistema"
-                },
-                hover_data={'din_instante': '|%d/%m %H:%M'} 
-            )
-
-            fig_clusters.update_xaxes(tickformat=".0f", title_text="Carga do Sistema (MWmed)")
-            fig_clusters.update_yaxes(tickformat=".2f") 
-            fig_clusters.update_traces(marker=dict(size=14, opacity=0.8, line=dict(width=1, color='DarkSlateGrey')))
-
-            st.plotly_chart(fig_clusters, use_container_width=True)
-
-            # ==========================================
-            # PAINEL EXPLICATIVO DA IA (Centróides e Limites)
-            # ==========================================
-            with st.expander("Entenda a Regra da IA (Limites dos Clusters)"):
-                st.write("A Inteligência Artificial analisou todo o histórico do sistema e definiu automaticamente os seguintes padrões operacionais:")
-                
-                # Agrupa a base global (df_micro) e não apenas o dia (df_dia)
-                resumo_ia = df_micro.groupby('status_cluster').agg({
-                    'val_cargaenergiahomwmed': ['min', 'mean', 'max'],
-                    'val_cmo': ['min', 'mean', 'max']
-                }).round(2)
-                
-                # Renomeia as colunas para o jargão de negócios/apresentação
-                resumo_ia.columns = [
-                    'Carga Mínima (MW)', 'Carga Média (MW)', 'Carga Máxima (MW)', 
-                    'Preço Mínimo (R$)', 'Preço Médio (R$)', 'Preço Máximo (R$)'
-                ]
-                
-                # Exibe a tabela na tela
-                st.dataframe(resumo_ia, use_container_width=True)
-                
-                st.markdown("""
-                **Como ler esta tabela:**
-                * O algoritmo **K-Means** utiliza a 'Média' (Centróide) de Carga e Preço para ancorar cada nível de risco.
-                * Se o sistema apresentar características próximas à média da linha Vermelha, ele é matematicamente classificado como Risco.
-                """)
-
-            # ==========================================
-            # GRÁFICO DE BALANÇO ENERGÉTICO (A CAUSA DO RISCO)
-            # ==========================================
-            st.markdown("---")
-            st.header("Balanço Energético (Composição da Geração)")
-            
-            # Como as usinas podem mudar de nome, vamos buscar as colunas novas dinamicamente
-            colunas_originais = ['id_subsistema', 'nom_subsistema', 'din_instante', 'val_cargaenergiahomwmed', 'val_cmo', 'cluster_id', 'status_cluster']
-            fontes_geracao = [col for col in df_dia.columns if col not in colunas_originais]
-            
-            if fontes_geracao:
-                # Verifica se a soma de toda a geração daquele dia selecionado é igual a zero
-                soma_geracao = df_dia[fontes_geracao].sum().sum()
-                
-                if soma_geracao == 0:
-                    # ==========================================
-                    # Descobre quando foi o último mês com dados reais
-                    # ==========================================
-                    df_temp = df_micro.copy()
-                    # Soma a geração de todas as fontes linha por linha na base inteira
-                    df_temp['soma_geracao_total'] = df_temp[fontes_geracao].sum(axis=1)
-                    
-                    # Filtra apenas os registros que tem alguma geração (maior que 0)
-                    df_com_dados = df_temp[df_temp['soma_geracao_total'] > 0]
-                    
-                    if not df_com_dados.empty:
-                        # Pega a maior data (mais recente) que sobrou
-                        ultima_data = df_com_dados['din_instante'].max()
-                        
-                        # Converte o número do mês para o nome em português
-                        meses = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
-                        mes_extenso = meses[ultima_data.month - 1]
-                        
-                        texto_ultima_att = f"**A última atualização do Balanço Energético disponível no ONS é de {mes_extenso} de {ultima_data.year}.**"
-                    else:
-                        texto_ultima_att = "Nenhum dado histórico de geração foi encontrado na base."
-
-                    # Mostra a mensagem de aviso com a inteligência do mês
-                    st.info(f"⏳ **Aguardando Fechamento do ONS**\n\n"
-                            f"Os dados consolidados de **Mix de Geração** (Balanço Energético) para esta data ainda não foram publicados na base oficial.\n\n"
-                            f"📊 {texto_ultima_att}\n\n"
-                            f"*Nota: O Operador Nacional do Sistema (ONS) costuma levar de 30 a 45 dias para auditar e disponibilizar a geração detalhada por usina. Selecione uma data de {mes_extenso} ou anterior para visualizar a composição da geração.*")
-                else:
-                    # Se tiver dados reais, plota o gráfico normalmente
-                    fig_mix = px.area(
-                        df_dia, 
-                        x='din_instante', 
-                        y=fontes_geracao,
-                        title="Mix de Geração - Como a energia foi produzida?",
-                        labels={
-                            "value": "Geração (MW)", 
-                            "variable": "Tipo de Usina",
-                            "din_instante": "Horário"
-                        }
-                    )
-                    
-                    fig_mix.update_xaxes(tickformat="%d/%m\n%H:%M", dtick=3600000 * 3)
-                    fig_mix.update_layout(hovermode="x unified")
-                    fig_mix.update_traces(yhoverformat=",.2f")
-
-                    st.plotly_chart(fig_mix, use_container_width=True)
-                    
-                    st.markdown("""
-                    💡 **Dica de Análise:** Se o Custo Marginal (CMO) disparou e o gráfico de IA apontou Risco Alto (Vermelho), olhe para este gráfico de Mix de Geração. Você provavelmente verá um pico de usinas **Térmicas** sendo acionadas para suprir a demanda.
-                    """)
-            else:
-                st.warning("Dados detalhados de geração não encontrados para esta data.")
-
-            # ==========================================
-            # PREVISÃO DE DEMANDA PARA O FUTURO (IA)
-            # ==========================================
-            st.markdown("---")
-            st.header("Previsão de Demanda (Machine Learning)")
-            st.write("A Inteligência Artificial aprendeu o padrão histórico desta região e projetou a carga esperada para as próximas 24 horas.")
-
-            # 1. Puxa a região que o usuário selecionou na tela
-            id_regiao_atual = df_dia['id_subsistema'].iloc[0]
-            
-            # 2. Filtra TODO o histórico só para essa região (A mágica dos 97% de acerto!)
-            df_historico_regiao = df_micro[df_micro['id_subsistema'] == id_regiao_atual].copy()
-            df_modelo = df_historico_regiao[['din_instante', 'val_cargaenergiahomwmed']].dropna()
-
-            if not df_modelo.empty:
-                df_modelo['hora'] = df_modelo['din_instante'].dt.hour
-                df_modelo['dia_semana'] = df_modelo['din_instante'].dt.dayofweek # 0=Segunda, 6=Domingo
-                df_modelo['mes'] = df_modelo['din_instante'].dt.month
-
-                # 3. Treina o modelo (Random Forest) com múltiplas variáveis
-                X_treino = df_modelo[['hora', 'dia_semana', 'mes']]
-                y_treino = df_modelo['val_cargaenergiahomwmed']
-
-                modelo_rf = RandomForestRegressor(n_estimators=100, random_state=42)
-                modelo_rf.fit(X_treino, y_treino)
-
-                # 4. Cria o "Futuro" (Próximas 24 horas a partir da última hora exibida no painel)
-                ultima_hora = df_dia['din_instante'].max()
-                proximas_horas = [ultima_hora + pd.Timedelta(hours=i) for i in range(1, 25)]
-                
-                df_futuro = pd.DataFrame({'din_instante': proximas_horas})
-                df_futuro['hora'] = df_futuro['din_instante'].dt.hour
-                df_futuro['dia_semana'] = df_futuro['din_instante'].dt.dayofweek
-                df_futuro['mes'] = df_futuro['din_instante'].dt.month
-
-                # 5. Faz a previsão matemática usando todas as variáveis
-                df_futuro['Previsão de Carga (MW)'] = modelo_rf.predict(df_futuro[['hora', 'dia_semana', 'mes']])
-
-                # Calcula a precisão real do modelo (que agora deve ser bem maior!)
-                precisao_real = modelo_rf.score(X_treino, y_treino) * 100
-
-                # 6. Plota o gráfico com selo de confiança dinâmico
-                fig_previsao = px.line(
-                    df_futuro,
-                    x='din_instante',
-                    y='Previsão de Carga (MW)',
-                    title=f"Projeção de Carga para o Dia Seguinte (Precisão do Modelo: {precisao_real:.1f}%)",
-                    color_discrete_sequence=['#9b59b6'] # Cor roxa da IA
-                )
-                
-                fig_previsao.update_traces(line=dict(dash='dot', width=4)) # Linha pontilhada
-                fig_previsao.update_xaxes(tickformat="%d/%m\n%H:%M", dtick=3600000 * 3, title_text="Horário Futuro")
-                fig_previsao.update_layout(hovermode="x unified")
-
-                st.plotly_chart(fig_previsao, use_container_width=True)
-            else:
-                st.warning("Dados insuficientes para gerar a previsão de Machine Learning.")
-
-            
+with quality_tab:
+    quality = data["quality"]
+    reports = [quality.get("macro", {}), quality.get("micro", {})]
+    qcols = st.columns(max(1, len(reports)))
+    for column, report in zip(qcols, reports):
+        column.metric(report.get("dataset", "Base"), f"{report.get('quality_score', 0):.1f}/100")
+        column.caption(f"{report.get('rows', 0):,} registros • {report.get('start', 'N/D')} a {report.get('end', 'N/D')}".replace(",", "."))
+    for report in reports:
+        for warning in report.get("warnings", []):
+            st.warning(f"{report.get('dataset', 'Base')}: {warning}")
+    st.subheader("Completude da matriz horária")
+    micro_report = quality.get("micro", {})
+    missing = pd.DataFrame({"coluna": list(micro_report.get("missing_percent_by_column", {}).keys()), "ausencia_pct": list(micro_report.get("missing_percent_by_column", {}).values())})
+    if not missing.empty:
+        st.plotly_chart(px.bar(missing.sort_values("ausencia_pct"), x="ausencia_pct", y="coluna", orientation="h", title="Percentual de valores ausentes"), width="stretch")
+    with st.expander("Manifesto das fontes e hashes SHA-256"):
+        st.json(data["manifest"], expanded=False)

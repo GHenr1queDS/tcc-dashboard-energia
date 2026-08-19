@@ -1,27 +1,13 @@
-import requests
+"""Ponto de orientação para execução do projeto."""
 
-def procurar_id_dataset(termo_busca):
-    # Rota de pesquisa da API do ONS
-    url = f"https://dados.ons.org.br/api/3/action/package_search?q={termo_busca}"
-    
-    try:
-        response = requests.get(url, timeout=10)
-        if response.status_code == 200:
-            resultados = response.json().get('result', {}).get('results', [])
-            
-            if resultados:
-                print("\033[92mSUCESSO\033[0m")
-                # Lista o título amigável e o ID técnico (que precisamos)
-                for r in resultados[:3]: # Mostrando apenas os 3 primeiros
-                    print(f"Nome: {r.get('title')}")
-                    print(f"ID Exato: {r.get('name')}\n")
-            else:
-                print("\033[91mFALHA: Nenhum dataset encontrado\033[0m")
-        else:
-            print(f"\033[91mFALHA: HTTP {response.status_code}\033[0m")
-            
-    except Exception as e:
-        print(f"\033[91mFALHA: {e}\033[0m")
+from pathlib import Path
 
-# Vamos pesquisar pela palavra-chave
-procurar_id_dataset("geracao")
+
+if __name__ == "__main__":
+    root = Path(__file__).parent
+    print("Pipeline do TCC — comandos principais:\n")
+    print(r"  .\.venv\Scripts\python.exe 1_extrator.py --start-year 2024 --end-year 2026")
+    print(r"  .\.venv\Scripts\python.exe 2_processador.py --start-year 2024 --end-year 2026")
+    print(r"  .\.venv\Scripts\streamlit.exe run 3_dashboard.py")
+    print(r"  .\.venv\Scripts\python.exe -m pytest -q")
+    print(f"\nConsulte {root / 'README.md'} para detalhes.")
