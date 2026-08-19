@@ -1,0 +1,9 @@
+pandas>=2.2,<3
+numpy>=2.0,<3
+scikit-learn>=1.5,<2
+requests>=2.32,<3
+plotly>=5.24,<7
+streamlit>=1.55,<2
+streamlit-autorefresh>=1.0.1,<2
+qrcode[pil]>=8,<9
+joblib>=1.4,<2
