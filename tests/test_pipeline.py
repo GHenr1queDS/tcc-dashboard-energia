@@ -5,12 +5,14 @@ import pandas as pd
 from tcc_energia.pipeline import ONSClient, build_micro
 
 
-def test_catalog_deduplicates_identical_resource_urls(monkeypatch, tmp_path):
+def test_catalog_deduplicates_identical_resource_urls(monkeypatch):
     resources = [
         {"name": "Geracao-2026-01", "format": "CSV", "url": "https://example.test/a_2026_01.csv"},
         {"name": "Geracao-2026-01", "format": "CSV", "url": "https://example.test/a_2026_01.csv"},
     ]
-    client = ONSClient(raw_dir=tmp_path)
+    # O teste não baixa arquivos; uma pasta temporária do Windows é desnecessária
+    # e pode estar bloqueada por políticas corporativas ou permissões locais.
+    client = ONSClient(raw_dir="tests")
     monkeypatch.setattr(client, "dataset_metadata", lambda _: {"resources": resources})
     _, selected = client.csv_resources("geracao", [2026])
     assert len(selected) == 1

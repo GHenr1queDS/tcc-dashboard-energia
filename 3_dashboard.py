@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -9,6 +10,9 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+from tcc_energia.dashboard_utils import sample_valid_regimes
 
 
 ROOT = Path(__file__).parent
@@ -149,7 +153,7 @@ with operation_tab:
         if available_generation and day[available_generation].sum(axis=1, min_count=1).notna().any():
             st.plotly_chart(px.area(day, x="din_instante", y=available_generation, title="Composição da geração", labels={"value": "Geração (MW)", "variable": "Fonte", "din_instante": "Hora"}), width="stretch")
             if "balanco_geracao_carga_proxy_mw" in day:
-                st.caption("O balanço geração–carga é apenas um proxy: intercâmbios entre subsistemas e perdas não estão incluídos; portanto, não representa margem de reserva.")
+                st.caption("A diferença entre a geração registrada e a carga é apenas uma estimativa parcial. Como o cálculo não considera as trocas de energia entre regiões nem as perdas na transmissão, o resultado não indica quanta potência ainda está disponível no sistema.")
         else:
             st.info("Geração por fonte indisponível para o dia. O painel não converte ausência em geração zero.")
         day_alerts = day[(day.get("fator_carga_observado", 0) >= load_alert) | (day.get("rampa_carga_pct_h", 0).abs() >= ramp_alert) | (day["val_cmo"] >= cmo_alert) | day.get("anomalia_operacional", pd.Series(False, index=day.index)).fillna(False)]
@@ -188,7 +192,7 @@ with forecast_tab:
     csv_download("Baixar previsão D+1", future, f"previsao_24h_{subsystem}.csv")
 
 with cluster_tab:
-    st.subheader("Agrupamento regional de regimes, não classificação supervisionada de risco")
+    st.subheader("Identificação de padrões operacionais por subsistema")
     st.caption("O número de clusters é escolhido pelo maior Silhouette entre soluções com grupo mínimo de 5%. Davies–Bouldin, Calinski–Harabasz e estabilidade ARI permanecem visíveis para auditoria.")
     validation = data["cluster_validation"]
     validation = validation[validation["id_subsistema"].astype(str) == subsystem]
@@ -208,7 +212,7 @@ with cluster_tab:
             {"escopo": f"Regional — {subsystem}", "k": selected_k, "silhouette": regional_selected["silhouette"], "davies_bouldin": regional_selected["davies_bouldin"], "estabilidade_ari": regional_selected["estabilidade_ari"]},
             {"escopo": "Modelo único nacional", "k": global_k, "silhouette": global_selected["silhouette"], "davies_bouldin": global_selected["davies_bouldin"], "estabilidade_ari": global_selected["estabilidade_ari"]},
         ]), width="stretch", hide_index=True)
-    sample = filtered.dropna(subset=["regime_operacional"] if "regime_operacional" in filtered else []).sample(min(3000, len(filtered)), random_state=42) if len(filtered) else filtered
+    sample = sample_valid_regimes(filtered)
     if "regime_operacional" in sample:
         st.plotly_chart(px.scatter(sample, x="val_cargaenergiahomwmed", y="val_cmo", color="regime_operacional", hover_data=["din_instante"], title="Regimes no espaço carga × CMO", labels={"val_cargaenergiahomwmed": "Carga (MW)", "val_cmo": "CMO (R$/MWh)"}), width="stretch")
     centroids = data["centroids"]
