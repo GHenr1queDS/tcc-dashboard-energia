@@ -12,7 +12,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).parent / "src"))
-from tcc_energia.dashboard_utils import sample_valid_regimes
+from tcc_energia.dashboard_utils import sample_valid_regimes, summarize_interchange_behavior
 
 
 ROOT = Path(__file__).parent
@@ -39,6 +39,17 @@ def load_data() -> dict[str, object]:
     if missing:
         raise FileNotFoundError("\n".join(missing))
     loaded = {name: pd.read_csv(path) for name, path in required.items()}
+    for column in (
+        "importacao_mw",
+        "exportacao_mw",
+        "saldo_intercambio_mw",
+        "importacao_programada_mw",
+        "exportacao_programada_mw",
+        "saldo_intercambio_programado_mw",
+        "desvio_intercambio_mw",
+    ):
+        if column not in loaded["micro"]:
+            loaded["micro"][column] = np.nan
     for name in ("macro", "micro", "backtest", "future"):
         loaded[name]["din_instante"] = pd.to_datetime(loaded[name]["din_instante"], errors="coerce")
     for name in ("quality", "manifest", "model_metadata"):
@@ -112,15 +123,63 @@ overview_tab, operation_tab, forecast_tab, cluster_tab, quality_tab = st.tabs(
 
 with overview_tab:
     st.subheader("Comparação entre subsistemas")
-    comparison = micro[micro["din_instante"].dt.date.between(start_date, end_date)].groupby("id_subsistema").agg(
+    comparison_source = micro[micro["din_instante"].dt.date.between(start_date, end_date)].copy()
+    comparison = comparison_source.groupby("id_subsistema").agg(
         carga_media_mw=("val_cargaenergiahomwmed", "mean"),
         pico_carga_mw=("val_cargaenergiahomwmed", "max"),
         cmo_medio_rs_mwh=("val_cmo", "mean"),
         cmo_maximo_rs_mwh=("val_cmo", "max"),
     ).reset_index()
+    exchange_behavior = summarize_interchange_behavior(comparison_source)
+    if not exchange_behavior.empty:
+        comparison = comparison.merge(exchange_behavior, on="id_subsistema", how="left")
+    else:
+        comparison["saldo_intercambio_medio_mw"] = np.nan
     left, right = st.columns(2)
     left.plotly_chart(px.bar(comparison, x="id_subsistema", y="pico_carga_mw", title="Pico de carga por subsistema", labels={"pico_carga_mw": "MW", "id_subsistema": "Subsistema"}), width="stretch")
     right.plotly_chart(px.bar(comparison, x="id_subsistema", y="cmo_medio_rs_mwh", title="CMO médio por subsistema", labels={"cmo_medio_rs_mwh": "R$/MWh", "id_subsistema": "Subsistema"}), width="stretch")
+    if comparison["saldo_intercambio_medio_mw"].notna().any():
+        st.plotly_chart(
+            px.bar(
+                comparison,
+                x="id_subsistema",
+                y="saldo_intercambio_medio_mw",
+                color="saldo_intercambio_medio_mw",
+                color_continuous_scale="RdBu",
+                color_continuous_midpoint=0,
+                title="Saldo médio de intercâmbio por subsistema",
+                labels={"saldo_intercambio_medio_mw": "Saldo (MW)", "id_subsistema": "Subsistema"},
+            ),
+            width="stretch",
+        )
+        st.caption("Saldo positivo indica importação líquida; saldo negativo indica exportação líquida. A média isolada não determina que o subsistema opere sempre no mesmo sentido.")
+        st.subheader("Predominância do intercâmbio no período")
+        behavior_table = comparison[[
+            "id_subsistema",
+            "saldo_intercambio_medio_mw",
+            "saldo_intercambio_mediano_mw",
+            "horas_importadoras_pct",
+            "horas_exportadoras_pct",
+            "comportamento",
+        ]].rename(columns={
+            "id_subsistema": "Subsistema",
+            "saldo_intercambio_medio_mw": "Saldo médio (MW)",
+            "saldo_intercambio_mediano_mw": "Saldo mediano (MW)",
+            "horas_importadoras_pct": "Horas importadoras (%)",
+            "horas_exportadoras_pct": "Horas exportadoras (%)",
+            "comportamento": "Comportamento",
+        })
+        st.dataframe(
+            behavior_table.style.format({
+                "Saldo médio (MW)": "{:.1f}",
+                "Saldo mediano (MW)": "{:.1f}",
+                "Horas importadoras (%)": "{:.1f}%",
+                "Horas exportadoras (%)": "{:.1f}%",
+            }),
+            width="stretch",
+            hide_index=True,
+        )
+        st.caption("A classificação é feita apenas quando importação ou exportação ocorre em pelo menos 60% das horas selecionadas. Abaixo desse limite, o comportamento é apresentado como bidirecional/alternante.")
     st.subheader(f"Evolução diária — {subsystem}")
     daily = filtered.set_index("din_instante").resample("1D").agg(carga_media_mw=("val_cargaenergiahomwmed", "mean"), cmo_medio=("val_cmo", "mean")).reset_index()
     fig = go.Figure()
@@ -152,10 +211,37 @@ with operation_tab:
         available_generation = [column for column in GENERATION if column in day and day[column].notna().any()]
         if available_generation and day[available_generation].sum(axis=1, min_count=1).notna().any():
             st.plotly_chart(px.area(day, x="din_instante", y=available_generation, title="Composição da geração", labels={"value": "Geração (MW)", "variable": "Fonte", "din_instante": "Hora"}), width="stretch")
-            if "balanco_geracao_carga_proxy_mw" in day:
-                st.caption("A diferença entre a geração registrada e a carga é apenas uma estimativa parcial. Como o cálculo não considera as trocas de energia entre regiões nem as perdas na transmissão, o resultado não indica quanta potência ainda está disponível no sistema.")
+            if "balanco_geracao_intercambio_carga_mw" in day and day["balanco_geracao_intercambio_carga_mw"].notna().any():
+                st.plotly_chart(
+                    px.line(
+                        day,
+                        x="din_instante",
+                        y="balanco_geracao_intercambio_carga_mw",
+                        title="Balanço geração + intercâmbio − carga",
+                        labels={"balanco_geracao_intercambio_carga_mw": "Balanço aproximado (MW)", "din_instante": "Hora"},
+                    ),
+                    width="stretch",
+                )
+                st.caption("Indicador aproximado: incorpora o saldo de intercâmbio verificado, mas ainda não representa margem de reserva nem contabiliza explicitamente todas as perdas e componentes do balanço.")
+            elif "balanco_geracao_carga_proxy_mw" in day:
+                st.caption("A diferença entre geração e carga é parcial porque o intercâmbio não está disponível nesta matriz. O resultado não representa margem de reserva.")
         else:
             st.info("Geração por fonte indisponível para o dia. O painel não converte ausência em geração zero.")
+        if "saldo_intercambio_mw" in day and day["saldo_intercambio_mw"].notna().any():
+            st.subheader("Intercâmbio do subsistema")
+            exchange_cols = st.columns(3)
+            exchange_cols[0].metric("Importação média", f"{br_number(day['importacao_mw'].mean(), 0)} MW")
+            exchange_cols[1].metric("Exportação média", f"{br_number(day['exportacao_mw'].mean(), 0)} MW")
+            exchange_cols[2].metric("Saldo médio", f"{br_number(day['saldo_intercambio_mw'].mean(), 0)} MW")
+            exchange_chart = day.melt(
+                id_vars=["din_instante"],
+                value_vars=["importacao_mw", "exportacao_mw", "saldo_intercambio_mw"],
+                var_name="Grandeza",
+                value_name="MW",
+            )
+            st.plotly_chart(px.line(exchange_chart, x="din_instante", y="MW", color="Grandeza", title="Importação, exportação e saldo verificados"), width="stretch")
+        else:
+            st.info("Intercâmbio indisponível nesta matriz. Refaça a coleta para incorporar o novo conjunto do ONS.")
         day_alerts = day[(day.get("fator_carga_observado", 0) >= load_alert) | (day.get("rampa_carga_pct_h", 0).abs() >= ramp_alert) | (day["val_cmo"] >= cmo_alert) | day.get("anomalia_operacional", pd.Series(False, index=day.index)).fillna(False)]
         st.subheader("Eventos definidos pelo usuário")
         st.dataframe(day_alerts[[c for c in ("din_instante", "val_cargaenergiahomwmed", "fator_carga_observado", "rampa_carga_mw_h", "rampa_carga_pct_h", "val_cmo", "escore_anomalia_rampa", "escore_anomalia_cmo", "regime_operacional") if c in day_alerts]], width="stretch", hide_index=True)
@@ -229,11 +315,42 @@ with quality_tab:
         column.caption(f"{report.get('rows', 0):,} registros • {report.get('start', 'N/D')} a {report.get('end', 'N/D')}".replace(",", "."))
     for report in reports:
         for warning in report.get("warnings", []):
-            st.warning(f"{report.get('dataset', 'Base')}: {warning}")
-    st.subheader("Completude da matriz horária")
+            message = f"{report.get('dataset', 'Base')}: {warning}"
+            if "não aplicáveis" in warning or "ocorrências operacionais" in warning:
+                st.info(message)
+            else:
+                st.warning(message)
     micro_report = quality.get("micro", {})
-    missing = pd.DataFrame({"coluna": list(micro_report.get("missing_percent_by_column", {}).keys()), "ausencia_pct": list(micro_report.get("missing_percent_by_column", {}).values())})
+    physical_negative = micro_report.get("negative_by_column", {})
+    operational_negative = micro_report.get("informational_negative_by_column", {})
+    n_physical = sum(physical_negative.values())
+    n_operational = sum(operational_negative.values())
+    neg_col1, neg_col2 = st.columns(2)
+    neg_col1.metric("Possíveis inconsistências físicas", f"{n_physical:,}".replace(",", "."))
+    neg_col1.caption("Valores negativos em carga ou geração; exigem verificação na fonte.")
+    neg_col2.metric("CMO negativo preservado", f"{n_operational:,}".replace(",", "."))
+    neg_col2.caption("Ocorrência operacional mantida nos cálculos, sem substituição e sem penalidade na nota.")
+    issue_summary = pd.DataFrame(micro_report.get("issue_summary", []))
+    if not issue_summary.empty:
+        issue_summary = issue_summary[issue_summary["count"] > 0].copy()
+        issue_summary = issue_summary.rename(
+            columns={
+                "classification": "Classificação",
+                "count": "Ocorrências",
+                "affects_score": "Afeta a nota",
+                "calculation_policy": "Regra de uso",
+            }
+        )
+        issue_summary["Afeta a nota"] = issue_summary["Afeta a nota"].map({True: "Sim", False: "Não"})
+        st.subheader("Classificação das ocorrências")
+        st.dataframe(issue_summary, width="stretch", hide_index=True)
+    st.subheader("Completude da matriz horária")
+    missing_pct = micro_report.get(
+        "actionable_missing_percent_by_column",
+        micro_report.get("missing_percent_by_column", {}),
+    )
+    missing = pd.DataFrame({"coluna": list(missing_pct.keys()), "ausencia_pct": list(missing_pct.values())})
     if not missing.empty:
-        st.plotly_chart(px.bar(missing.sort_values("ausencia_pct"), x="ausencia_pct", y="coluna", orientation="h", title="Percentual de valores ausentes"), width="stretch")
+        st.plotly_chart(px.bar(missing.sort_values("ausencia_pct"), x="ausencia_pct", y="coluna", orientation="h", title="Percentual de ausências relevantes"), width="stretch")
     with st.expander("Manifesto das fontes e hashes SHA-256"):
         st.json(data["manifest"], expanded=False)

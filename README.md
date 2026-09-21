@@ -100,7 +100,7 @@ Uma decisão importante da arquitetura é que os modelos são treinados pelo pro
 
 ## Fontes de dados
 
-O projeto consome cinco conjuntos do Portal de Dados Abertos do ONS:
+O projeto consome seis conjuntos do Portal de Dados Abertos do ONS:
 
 | Uso no projeto | Identificador CKAN | Granularidade principal |
 |---|---|---|
@@ -109,8 +109,15 @@ O projeto consome cinco conjuntos do Portal de Dados Abertos do ONS:
 | Curva de carga | `curva-carga` | Horária |
 | CMO | `cmo-semi-horario` | Semi-horária |
 | Geração por usina | `geracao-usina-2` | Horária, publicada em recursos mensais |
+| Intercâmbio entre subsistemas | `intercambio-nacional` | Horária |
 
 Os conjuntos podem possuir períodos e calendários de publicação diferentes. Por isso, o pipeline não assume que todos os dados estejam disponíveis até a mesma data.
+
+Para a interpretação do CMO, o projeto utiliza a definição publicada pelo
+[ONS](https://dados.ons.org.br/dataset/?tags=CMO). A possibilidade de CMO negativo
+em situações de excesso de geração ou baixa demanda também aparece em análises
+técnicas da
+[CCEE](https://www.ccee.org.br/documents/80415/29918896/106%C2%BA%20Encontro%20do%20PLD%20-%20Maio%20de%202025.pdf/3c50c017-11a2-1c18-bf78-ebd05140811c).
 
 ## Bibliotecas e requisitos
 
@@ -311,7 +318,8 @@ Verifica:
 - valores ausentes;
 - chaves e linhas duplicadas;
 - timestamps inválidos;
-- grandezas negativas;
+- valores negativos em grandezas fisicamente não negativas;
+- CMO negativo preservado como ocorrência operacional;
 - continuidade temporal;
 - período coberto;
 - atualização da base.
@@ -389,6 +397,8 @@ Base horária destinada à operação e aos modelos:
 - carga horária;
 - CMO associado à hora;
 - geração por fonte;
+- importação, exportação e saldo de intercâmbio;
+- intercâmbio verificado e programado;
 - disponibilidade das fontes;
 - fator de carga observado;
 - rampas;
@@ -553,9 +563,52 @@ O sistema calcula:
 - participação térmica;
 - composição por fonte.
 
-### Balanço geração-carga
+### Intercâmbio e balanço regional aproximado
 
-A diferença entre geração registrada e carga é armazenada como um **proxy**, não como margem de reserva. Sem intercâmbios entre subsistemas, perdas elétricas e demais componentes do balanço, essa grandeza não representa integralmente o equilíbrio físico regional.
+O conjunto de intercâmbio identifica o subsistema de origem, o subsistema de
+destino e os fluxos verificado e programado em MWmed. Nos arquivos de 2024 e 2025,
+o sinal pode inverter a direção indicada pelo par origem–destino; nos arquivos de
+2026 também aparecem registros com a direção efetiva já invertida e valor positivo.
+O pipeline normaliza as duas representações: valor positivo segue de origem para
+destino e valor negativo segue, em módulo, de destino para origem. Para cada hora
+e subsistema, o programa calcula:
+
+```text
+Importação = soma dos fluxos em que o subsistema é o destino
+Exportação = soma dos fluxos em que o subsistema é a origem
+Saldo de intercâmbio = Importação − Exportação
+```
+
+O saldo positivo caracteriza importação líquida e o saldo negativo caracteriza
+exportação líquida. A soma dos saldos dos quatro subsistemas deve ser próxima de
+zero, pois cada fluxo exportado por uma região é importado por outra.
+
+O sinal da média não é usado sozinho para afirmar que uma região é importadora ou
+exportadora durante todo o período. O dashboard também calcula a mediana e o
+percentual de horas em cada sentido. Um comportamento recebe o rótulo
+`predominantemente importador` ou `predominantemente exportador` somente quando o
+mesmo sentido aparece em pelo menos 60% das horas selecionadas. Caso contrário,
+o resultado é apresentado como `bidirecional/alternante`.
+
+Essa distinção é importante porque fluxos intensos em poucas horas podem mudar a
+média sem representar o sentido mais frequente. No histórico de 2024 a agosto de
+2026, o Nordeste apresenta exportação predominante e o Sudeste/Centro-Oeste,
+importação predominante. Norte e Sul variam mais entre anos e estações. Essa
+interpretação é coerente com o
+[PAR/PEL 2025 do ONS](https://www.ons.org.br/Paginas/energia-no-futuro/suprimento-eletrico/parpel2025/sumario-executivo/index.aspx),
+que descreve o Nordeste como exportador durante praticamente todo o ano, o Norte
+como exportador sobretudo no período úmido e o fluxo Sul–Sudeste/Centro-Oeste como
+capaz de ocorrer nos dois sentidos.
+
+O balanço regional aproximado passa a ser:
+
+```text
+Balanço aproximado = Geração + Saldo de intercâmbio − Carga
+```
+
+Esse indicador é mais completo do que a diferença simples entre geração e carga,
+mas não representa margem de reserva. Perdas, consumo interno de usinas, geração
+fora do escopo da base e outros componentes podem produzir diferenças residuais.
 
 ### Anomalias
 
@@ -583,6 +636,8 @@ Os alertas são regras analíticas configuradas pelo usuário. Eles não são al
 ### Aba “Visão sistêmica”
 
 - Comparação de carga e CMO entre subsistemas.
+- Saldo médio de intercâmbio por subsistema.
+- Mediana, percentual de horas importadoras e exportadoras e classificação da predominância.
 - Evolução diária da região selecionada.
 - Exportação da comparação em CSV.
 
@@ -593,6 +648,7 @@ Os alertas são regras analíticas configuradas pelo usuário. Eles não são al
 - Curva horária de carga.
 - CMO associado às horas.
 - Composição da geração.
+- Importação, exportação, saldo verificado e balanço regional aproximado.
 - Eventos e anomalias.
 - Exportação do dia em CSV.
 
@@ -617,7 +673,7 @@ Os alertas são regras analíticas configuradas pelo usuário. Eles não são al
 
 - Nota de qualidade das matrizes.
 - Período e quantidade de registros.
-- Avisos sobre ausências, lacunas e valores negativos.
+- Avisos separados sobre ausências, lacunas, possíveis inconsistências físicas e CMO negativo.
 - Gráfico de completude por coluna.
 - Manifesto das fontes e hashes.
 
@@ -641,7 +697,44 @@ A nota inicia em 100 e recebe penalizações limitadas por:
 - valores negativos configurados como inesperados;
 - lacunas na frequência esperada.
 
+Valores negativos de CMO não entram nessa penalização. Eles são contabilizados
+separadamente como ocorrências operacionais, pois um valor marginal negativo pode
+estar associado a excesso de geração, baixa demanda ou restrições do sistema. O
+programa preserva o valor original e continua utilizando-o nos indicadores de CMO,
+na detecção de anomalias e na caracterização dos regimes operacionais. Ele não é
+substituído por zero, média ou mediana, porque não se trata de um valor ausente.
+
+Valores negativos de carga ou de geração recebem tratamento diferente: são
+classificados como possíveis inconsistências físicas e penalizam a nota de
+qualidade. O dado bruto não é alterado automaticamente, permitindo conferir a
+fonte e a convenção de sinais. Uma geração negativa somente deve ser reinterpretada
+como consumo quando a documentação da variável confirmar essa convenção.
+
+Assim, a auditoria separa duas decisões: preservar o registro para rastreabilidade
+e definir seu significado para a análise. No caso do CMO negativo, o registro é
+preservado e utilizado; no caso de carga ou geração negativa sem justificativa,
+ele é sinalizado para verificação antes de qualquer correção metodológica.
+
 Essa nota é um indicador interno do projeto, não uma métrica oficial do ONS.
+
+### Ausência relevante e valor não aplicável
+
+A auditoria não considera toda célula vazia como falha. Cada variável é avaliada
+somente no contexto em que possui significado. A geração nuclear, por exemplo,
+é considerada aplicável ao subsistema SE; sua ausência nos demais subsistemas é
+classificada como `não aplicável`, permanece visível para rastreabilidade e não
+reduz a nota de qualidade.
+
+A nota considera apenas as colunas de origem utilizadas na construção da matriz:
+identificação do subsistema, instante, carga, CMO e geração por fonte. Colunas
+derivadas, como escores de anomalia, identificador de cluster e nome do regime,
+não são tratadas como falhas da fonte quando não podem ser calculadas por ausência
+de uma variável de entrada.
+
+A aba **Qualidade e origem** apresenta uma tabela com a classificação, a quantidade,
+o efeito sobre a nota e a regra de uso de cada tipo de ocorrência. As categorias
+atuais são ausência relevante, não aplicável, possível inconsistência física,
+ocorrência operacional, chave duplicada e lacuna temporal.
 
 ### SHA-256
 
@@ -717,12 +810,11 @@ Isso pode indicar que o ONS ainda não publicou o período ou que determinada fo
 - O sistema acompanha a periodicidade de publicação do ONS; não é tempo real de supervisão.
 - Variáveis meteorológicas ainda não são utilizadas.
 - Feriados não possuem um indicador dedicado.
-- Intercâmbios entre subsistemas e perdas não fazem parte da matriz atual.
-- O balanço geração-carga não representa margem de reserva.
+- O intercâmbio está incorporado, mas perdas e outros componentes do balanço não estão integralmente representados.
+- O balanço geração–intercâmbio–carga não representa margem de reserva.
 - CMO não deve ser interpretado diretamente como PLD ou preço de venda.
 - CMO elevado não equivale automaticamente a risco elétrico.
 - Clusters são padrões matemáticos e não classes oficiais de operação.
-- A qualidade ainda penaliza algumas ausências estruturalmente não aplicáveis.
 - O intervalo de previsão é empírico e não uma garantia formal de cobertura.
 - Resultados podem mudar quando o ONS atualiza arquivos históricos.
 

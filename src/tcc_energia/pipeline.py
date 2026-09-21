@@ -148,7 +148,80 @@ def build_macro(carga: pd.DataFrame, cmo: pd.DataFrame) -> pd.DataFrame:
     return result.sort_values(["id_subsistema", "din_instante"]).reset_index(drop=True)
 
 
-def build_micro(carga: pd.DataFrame, cmo: pd.DataFrame, geracao: pd.DataFrame | None) -> pd.DataFrame:
+def build_interchange(interchange: pd.DataFrame | None) -> pd.DataFrame:
+    """Converte fluxos origem-destino em importação, exportação e saldo por subsistema."""
+    columns = [
+        "din_instante",
+        "id_subsistema_origem",
+        "id_subsistema_destino",
+        "val_intercambiomwmed",
+        "val_intercambioprogmwmed",
+    ]
+    output_columns = [
+        "din_instante",
+        "id_subsistema",
+        "importacao_mw",
+        "exportacao_mw",
+        "saldo_intercambio_mw",
+        "importacao_programada_mw",
+        "exportacao_programada_mw",
+        "saldo_intercambio_programado_mw",
+        "desvio_intercambio_mw",
+    ]
+    if interchange is None or interchange.empty:
+        return pd.DataFrame(columns=output_columns)
+    validate_required_columns(interchange, columns, "intercâmbio entre subsistemas")
+    flows = interchange[columns].copy()
+    flows["din_instante"] = pd.to_datetime(flows["din_instante"], errors="coerce", utc=True).dt.tz_localize(None).dt.floor("h")
+    for column in ("id_subsistema_origem", "id_subsistema_destino"):
+        flows[column] = flows[column].astype("string").str.strip().str.upper()
+    for column in ("val_intercambiomwmed", "val_intercambioprogmwmed"):
+        flows[column] = _to_numeric(flows[column])
+    flows = flows.dropna(subset=["din_instante", "id_subsistema_origem", "id_subsistema_destino"])
+
+    def aggregate_direction(value_column: str, suffix: str = "") -> pd.DataFrame:
+        values = flows[value_column]
+        origin = pd.DataFrame(
+            {
+                "din_instante": flows["din_instante"],
+                "id_subsistema": flows["id_subsistema_origem"],
+                f"importacao{suffix}_mw": (-values).clip(lower=0),
+                f"exportacao{suffix}_mw": values.clip(lower=0),
+            }
+        )
+        destination = pd.DataFrame(
+            {
+                "din_instante": flows["din_instante"],
+                "id_subsistema": flows["id_subsistema_destino"],
+                f"importacao{suffix}_mw": values.clip(lower=0),
+                f"exportacao{suffix}_mw": (-values).clip(lower=0),
+            }
+        )
+        return pd.concat([origin, destination], ignore_index=True).groupby(
+            ["din_instante", "id_subsistema"], as_index=False
+        ).sum(min_count=1)
+
+    verified = aggregate_direction("val_intercambiomwmed")
+    programmed = aggregate_direction("val_intercambioprogmwmed", "_programada")
+    result = verified.merge(programmed, on=["din_instante", "id_subsistema"], how="outer")
+    value_columns = ["importacao_mw", "exportacao_mw", "importacao_programada_mw", "exportacao_programada_mw"]
+    result[value_columns] = result[value_columns].fillna(0.0)
+    result["saldo_intercambio_mw"] = result["importacao_mw"] - result["exportacao_mw"]
+    result["saldo_intercambio_programado_mw"] = (
+        result["importacao_programada_mw"] - result["exportacao_programada_mw"]
+    )
+    result["desvio_intercambio_mw"] = (
+        result["saldo_intercambio_mw"] - result["saldo_intercambio_programado_mw"]
+    )
+    return result[output_columns].sort_values(["id_subsistema", "din_instante"]).reset_index(drop=True)
+
+
+def build_micro(
+    carga: pd.DataFrame,
+    cmo: pd.DataFrame,
+    geracao: pd.DataFrame | None,
+    intercambio: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     load_columns = ["id_subsistema", "nom_subsistema", "din_instante", "val_cargaenergiahomwmed"]
     cmo_columns = ["id_subsistema", "din_instante", "val_cmo"]
     validate_required_columns(carga, load_columns, "curva de carga")
@@ -182,6 +255,26 @@ def build_micro(carga: pd.DataFrame, cmo: pd.DataFrame, geracao: pd.DataFrame | 
         for column in GENERATION_TYPES:
             result[column] = np.nan
         result["geracao_disponivel"] = False
+    interchange_by_subsystem = build_interchange(intercambio)
+    if not interchange_by_subsystem.empty:
+        result = result.merge(
+            interchange_by_subsystem,
+            on=["din_instante", "id_subsistema"],
+            how="left",
+            validate="one_to_one",
+        )
+    else:
+        for column in (
+            "importacao_mw",
+            "exportacao_mw",
+            "saldo_intercambio_mw",
+            "importacao_programada_mw",
+            "exportacao_programada_mw",
+            "saldo_intercambio_programado_mw",
+            "desvio_intercambio_mw",
+        ):
+            result[column] = np.nan
+    result["intercambio_disponivel"] = result["saldo_intercambio_mw"].notna()
     return result.sort_values(["id_subsistema", "din_instante"]).reset_index(drop=True)
 
 
@@ -192,10 +285,44 @@ def collect_and_build(start_year: int, end_year: int, *, force: bool = False) ->
         frames[logical_name], sources[logical_name] = _concat_dataset(client, dataset_id, years, force)
         time.sleep(0.1)
     macro = build_macro(frames["carga_diaria"], frames["cmo_semanal"])
-    micro = build_micro(frames["carga_horaria"], frames["cmo_semi_horario"], frames["geracao_usina"])
+    micro = build_micro(
+        frames["carga_horaria"],
+        frames["cmo_semi_horario"],
+        frames["geracao_usina"],
+        frames["intercambio"],
+    )
     quality = {
-        "macro": audit_dataframe(macro, "matriz_macro", numeric_nonnegative=("val_cargaenergiamwmed", "val_cmomediasemanal"), expected_frequency_minutes=1440).to_dict(),
-        "micro": audit_dataframe(micro, "matriz_micro", numeric_nonnegative=("val_cargaenergiahomwmed", "val_cmo", *GENERATION_TYPES), expected_frequency_minutes=60).to_dict(),
+        "macro": audit_dataframe(
+            macro,
+            "matriz_macro",
+            assessed_columns=(
+                "id_subsistema",
+                "din_instante",
+                "val_cargaenergiamwmed",
+                "val_cmomediasemanal",
+            ),
+            numeric_nonnegative=("val_cargaenergiamwmed",),
+            numeric_negative_informational=("val_cmomediasemanal",),
+            expected_frequency_minutes=1440,
+        ).to_dict(),
+        "micro": audit_dataframe(
+            micro,
+            "matriz_micro",
+            assessed_columns=(
+                "id_subsistema",
+                "din_instante",
+                "val_cargaenergiahomwmed",
+                "val_cmo",
+                *GENERATION_TYPES,
+                "importacao_mw",
+                "exportacao_mw",
+                "saldo_intercambio_mw",
+            ),
+            applicable_subsystems_by_column={"Nuclear": ("SE",)},
+            numeric_nonnegative=("val_cargaenergiahomwmed", *GENERATION_TYPES),
+            numeric_negative_informational=("val_cmo",),
+            expected_frequency_minutes=60,
+        ).to_dict(),
     }
     manifest = {"generated_at_utc": datetime.now(timezone.utc).isoformat(), "requested_period": {"start_year": start_year, "end_year": end_year}, "sources": sources}
     return macro, micro, quality, manifest

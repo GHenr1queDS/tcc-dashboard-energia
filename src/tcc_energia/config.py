@@ -35,5 +35,5 @@ DATASETS = {
     "carga_horaria": "curva-carga",
     "cmo_semi_horario": "cmo-semi-horario",
     "geracao_usina": "geracao-usina-2",
+    "intercambio": "intercambio-nacional",
 }
-
