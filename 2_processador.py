@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 from tcc_energia.clustering import cluster_by_subsystem
 from tcc_energia.config import ARTIFACT_DIR, DATA_DIR
 from tcc_energia.forecasting import train_forecast
-from tcc_energia.pipeline import collect_and_build, write_json
+from tcc_energia.pipeline import GENERATION_TYPES, collect_and_build, write_json
 from tcc_energia.quality import audit_dataframe
 
 
@@ -58,17 +58,49 @@ def processar(start_year: int, end_year: int, force: bool = False, reuse_existin
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     if reuse_existing:
-        print("Reutilizando as matrizes locais. Atenção: zeros legados de geração não podem ser revertidos.")
+        print("Reutilizando as matrizes locais sem refazer a coleta.")
         macro = pd.read_csv(DATA_DIR / "matriz_macro.csv")
         micro = pd.read_csv(DATA_DIR / "matriz_micro.csv")
         quality = {
-            "macro": audit_dataframe(macro, "matriz_macro_legada", expected_frequency_minutes=1440).to_dict(),
-            "micro": audit_dataframe(micro, "matriz_micro_legada", expected_frequency_minutes=60).to_dict(),
+            "macro": audit_dataframe(
+                macro,
+                "matriz_macro",
+                assessed_columns=(
+                    "id_subsistema",
+                    "din_instante",
+                    "val_cargaenergiamwmed",
+                    "val_cmomediasemanal",
+                ),
+                numeric_nonnegative=("val_cargaenergiamwmed",),
+                numeric_negative_informational=("val_cmomediasemanal",),
+                expected_frequency_minutes=1440,
+            ).to_dict(),
+            "micro": audit_dataframe(
+                micro,
+                "matriz_micro",
+                assessed_columns=(
+                    "id_subsistema",
+                    "din_instante",
+                    "val_cargaenergiahomwmed",
+                    "val_cmo",
+                    *GENERATION_TYPES,
+                    "importacao_mw",
+                    "exportacao_mw",
+                    "saldo_intercambio_mw",
+                ),
+                applicable_subsystems_by_column={"Nuclear": ("SE",)},
+                numeric_nonnegative=("val_cargaenergiahomwmed", *GENERATION_TYPES),
+                numeric_negative_informational=("val_cmo",),
+                expected_frequency_minutes=60,
+            ).to_dict(),
         }
         quality["micro"]["warnings"].append(
-            "Base legada: valores zero de geração podem representar dado não publicado. Refaça a coleta antes dos resultados finais."
+            "Matrizes locais reutilizadas; a coleta do ONS não foi refeita nesta execução."
         )
-        manifest = {"mode": "reuse_existing_legacy", "warning": "Sem rastreabilidade dos arquivos brutos originais."}
+        manifest = {
+            "mode": "reuse_existing",
+            "warning": "Esta execução reutilizou as matrizes locais; consulte o manifesto da coleta original para a rastreabilidade das fontes.",
+        }
     else:
         print(f"Coletando e validando dados do ONS: {start_year}–{end_year}")
         macro, micro, quality, manifest = collect_and_build(start_year, end_year, force=force)

@@ -60,8 +60,12 @@ def add_electrical_indicators(data: pd.DataFrame) -> pd.DataFrame:
         frame["participacao_renovavel_pct"] = 100 * frame["geracao_renovavel_mw"] / denominator
         if "Térmica" in frame:
             frame["participacao_termica_pct"] = 100 * frame["Térmica"] / denominator
-        # Não é margem de reserva: intercâmbios e perdas não estão na base.
+        # Indicador parcial mantido para comparação com versões anteriores.
         frame["balanco_geracao_carga_proxy_mw"] = frame["geracao_total_mw"] - load
+        if "saldo_intercambio_mw" in frame:
+            frame["balanco_geracao_intercambio_carga_mw"] = (
+                frame["geracao_total_mw"] + frame["saldo_intercambio_mw"] - load
+            )
     else:
         frame["geracao_disponivel"] = False
     return frame
