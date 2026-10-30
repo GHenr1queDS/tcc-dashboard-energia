@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
+import unicodedata
 from datetime import timedelta
 from pathlib import Path
 
@@ -9,10 +11,20 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import plotly.io as pio
+from plotly.subplots import make_subplots
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).parent / "src"))
-from tcc_energia.dashboard_utils import sample_valid_regimes, summarize_interchange_behavior
+from tcc_energia.dashboard_utils import (
+    format_quality_datetime,
+    humanize_quality_text,
+    quality_column_label,
+    quality_dataset_label,
+    sample_valid_regimes,
+    summarize_nuclear_by_semester,
+    summarize_interchange_behavior,
+)
 
 
 ROOT = Path(__file__).parent
@@ -73,6 +85,80 @@ def csv_download(label: str, frame: pd.DataFrame, filename: str) -> None:
     st.download_button(label, frame.to_csv(index=False).encode("utf-8-sig"), filename, "text/csv")
 
 
+def themed_figure(figure: go.Figure) -> go.Figure:
+    """Aplica explicitamente o tema global antes de enviar a figura ao Streamlit."""
+    if light_mode:
+        figure.update_layout(
+            template="plotly_white",
+            paper_bgcolor="#FFFFFF",
+            plot_bgcolor="#FFFFFF",
+            font={"color": "#111111"},
+            title_font={"color": "#111111"},
+            legend={
+                "font": {"color": "#111111"},
+                "title": {"font": {"color": "#111111"}},
+                "bgcolor": "rgba(255,255,255,0.9)",
+            },
+        )
+        figure.update_xaxes(
+            color="#111111",
+            gridcolor="#D9D9D9",
+            linecolor="#555555",
+            zerolinecolor="#B8B8B8",
+        )
+        figure.update_yaxes(
+            color="#111111",
+            gridcolor="#D9D9D9",
+            linecolor="#555555",
+            zerolinecolor="#B8B8B8",
+        )
+    return figure
+
+
+def show_chart(figure: go.Figure, *, container=None, **kwargs) -> None:
+    """Padroniza legibilidade e exportação das figuras do painel."""
+    is_table = any(trace.type == "table" for trace in figure.data)
+    title = re.sub(r"<[^>]+>", " ", figure.layout.title.text or "grafico")
+    title = title.split("Período:")[0].strip()
+    filename = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    filename = re.sub(r"[^a-z0-9]+", "_", filename.lower()).strip("_")
+    names = {
+        "Últimas duas semanas do backtesting": "backtesting_previsao",
+        "Importância das variáveis no modelo final": "importancia_variaveis",
+        "Seleção do número de clusters": "selecao_numero_clusters",
+        "Regimes no espaço carga × CMO": "regimes_operacionais",
+        "Percentual de ausências relevantes": "ausencias_dados",
+    }
+    filename = names.get(title, filename)
+    if title.startswith("Previsão das próximas 24 horas"):
+        filename = "previsao_24h"
+    export_height = 800
+    if is_table:
+        export_height = int(figure.layout.height or 350)
+    elif light_mode:
+        figure.update_layout(
+            font={"size": 20},
+            title_font={"size": 26},
+            legend_font={"size": 18},
+        )
+        figure.update_xaxes(title_font={"size": 22}, tickfont={"size": 18}, automargin=True)
+        figure.update_yaxes(title_font={"size": 22}, tickfont={"size": 18}, automargin=True)
+        horizontal_bars = [trace for trace in figure.data if trace.type == "bar" and trace.orientation == "h"]
+        if horizontal_bars:
+            export_height = max(800, 220 + 40 * max(len(trace.y) for trace in horizontal_bars))
+    config = dict(kwargs.pop("config", {}))
+    export = {
+        "format": "png",
+        "filename": filename,
+        "width": 1200,
+        "height": export_height,
+        "scale": 2,
+    }
+    export.update(config.pop("toImageButtonOptions", {}))
+    config.update(displaylogo=False, toImageButtonOptions=export)
+    (container if container is not None else st).plotly_chart(figure, config=config, **kwargs)
+
+
 try:
     data = load_data()
 except FileNotFoundError as error:
@@ -86,14 +172,106 @@ micro: pd.DataFrame = data["micro"]
 subsystems = sorted(micro["id_subsistema"].dropna().astype(str).unique())
 
 st.sidebar.title("⚡ Controle operacional")
+light_mode = st.sidebar.toggle(
+    "Tema claro",
+    value=False,
+    help="Usa fundo branco e cores adequadas para apresentação e exportação de figuras.",
+)
+pio.templates.default = "plotly_white" if light_mode else "plotly"
+chart_theme = None if light_mode else "streamlit"
+if light_mode:
+    st.markdown(
+        """
+        <style>
+        .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
+            background-color: #ffffff !important;
+            color: #111111 !important;
+        }
+        [data-testid="stSidebar"] > div:first-child {
+            background-color: #f3f4f6 !important;
+        }
+        .stApp h1, .stApp h2, .stApp h3, .stApp h4,
+        .stApp p, .stApp label, .stApp [data-testid="stCaptionContainer"],
+        .stApp [data-testid="stMetricLabel"], .stApp [data-testid="stMetricValue"] {
+            color: #111111 !important;
+        }
+        [data-baseweb="tab-list"] {
+            background-color: #ffffff !important;
+        }
+        [data-baseweb="tab"] {
+            color: #222222 !important;
+        }
+        [data-baseweb="select"] > div,
+        [data-baseweb="input"] > div,
+        [data-testid="stDateInput"] input,
+        [data-testid="stNumberInput"] input {
+            background-color: #ffffff !important;
+            color: #111111 !important;
+        }
+        [data-testid="stDataFrame"] {
+            border: 1px solid #d1d5db;
+        }
+        [data-testid="stDownloadButton"] button,
+        [data-testid="stButton"] button {
+            background-color: #f3f4f6 !important;
+            color: #111111 !important;
+            border: 1px solid #9ca3af !important;
+        }
+        [data-testid="stDownloadButton"] button:hover,
+        [data-testid="stButton"] button:hover {
+            background-color: #e5e7eb !important;
+            color: #111111 !important;
+            border-color: #4b5563 !important;
+        }
+        [data-testid="stDownloadButton"] button:focus-visible,
+        [data-testid="stButton"] button:focus-visible {
+            outline: 2px solid #2563eb !important;
+            outline-offset: 2px;
+        }
+        .tcc-light-table {
+            overflow-x: auto;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            margin-bottom: 1rem;
+        }
+        .tcc-light-table table {
+            width: 100%;
+            border-collapse: collapse;
+            background-color: #ffffff;
+            color: #111111;
+            font-size: 0.9rem;
+        }
+        .tcc-light-table th {
+            background-color: #f3f4f6;
+            color: #111111;
+            text-align: left;
+            padding: 0.55rem 0.65rem;
+            border-bottom: 1px solid #cbd5e1;
+        }
+        .tcc-light-table td {
+            background-color: #ffffff;
+            color: #111111;
+            padding: 0.5rem 0.65rem;
+            border-bottom: 1px solid #e5e7eb;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 subsystem = st.sidebar.selectbox("Subsistema", subsystems, index=subsystems.index("SE") if "SE" in subsystems else 0)
 region = micro[micro["id_subsistema"].astype(str) == subsystem].copy()
 region_macro = macro[macro["id_subsistema"].astype(str) == subsystem].copy()
 min_date, max_date = region["din_instante"].dt.date.min(), region["din_instante"].dt.date.max()
 period = st.sidebar.date_input("Período de análise", value=(max(min_date, max_date - timedelta(days=30)), max_date), min_value=min_date, max_value=max_date)
-if isinstance(period, tuple) and len(period) == 2:
+if isinstance(period, (tuple, list)):
+    if len(period) != 2:
+        st.info("Selecione a data final para concluir o período de análise.")
+        st.stop()
     start_date, end_date = period
 else:
+    if period is None:
+        st.info("Selecione as datas inicial e final do período de análise.")
+        st.stop()
     start_date = end_date = period
 filtered = region[region["din_instante"].dt.date.between(start_date, end_date)].copy()
 
@@ -117,11 +295,15 @@ c2.metric("Pico no período", f"{br_number(filtered['val_cargaenergiahomwmed'].m
 c3.metric("CMO máximo", f"R$ {br_number(filtered['val_cmo'].max(), 2)}/MWh")
 c4.metric("Ocorrências de alerta", f"{len(alerts):,}".replace(",", "."))
 
-overview_tab, operation_tab, forecast_tab, cluster_tab, quality_tab = st.tabs(
-    ["Visão sistêmica", "Operação elétrica", "Previsão D+1", "Regimes operacionais", "Qualidade e origem"]
+active_section = st.radio(
+    "Área de análise",
+    ["Visão sistêmica", "Operação elétrica", "Previsão D+1", "Regimes operacionais", "Qualidade e origem"],
+    key="dashboard_active_tab",
+    horizontal=True,
+    label_visibility="collapsed",
 )
 
-with overview_tab:
+if active_section == "Visão sistêmica":
     st.subheader("Comparação entre subsistemas")
     comparison_source = micro[micro["din_instante"].dt.date.between(start_date, end_date)].copy()
     comparison = comparison_source.groupby("id_subsistema").agg(
@@ -136,11 +318,10 @@ with overview_tab:
     else:
         comparison["saldo_intercambio_medio_mw"] = np.nan
     left, right = st.columns(2)
-    left.plotly_chart(px.bar(comparison, x="id_subsistema", y="pico_carga_mw", title="Pico de carga por subsistema", labels={"pico_carga_mw": "MW", "id_subsistema": "Subsistema"}), width="stretch")
-    right.plotly_chart(px.bar(comparison, x="id_subsistema", y="cmo_medio_rs_mwh", title="CMO médio por subsistema", labels={"cmo_medio_rs_mwh": "R$/MWh", "id_subsistema": "Subsistema"}), width="stretch")
+    show_chart(themed_figure(px.bar(comparison, x="id_subsistema", y="pico_carga_mw", title="Pico de carga por subsistema", labels={"pico_carga_mw": "MW", "id_subsistema": "Subsistema"})), container=left, width="stretch", theme=chart_theme)
+    show_chart(themed_figure(px.bar(comparison, x="id_subsistema", y="cmo_medio_rs_mwh", title="CMO médio por subsistema", labels={"cmo_medio_rs_mwh": "R$/MWh", "id_subsistema": "Subsistema"})), container=right, width="stretch", theme=chart_theme)
     if comparison["saldo_intercambio_medio_mw"].notna().any():
-        st.plotly_chart(
-            px.bar(
+        interchange_fig = px.bar(
                 comparison,
                 x="id_subsistema",
                 y="saldo_intercambio_medio_mw",
@@ -149,8 +330,42 @@ with overview_tab:
                 color_continuous_midpoint=0,
                 title="Saldo médio de intercâmbio por subsistema",
                 labels={"saldo_intercambio_medio_mw": "Saldo (MW)", "id_subsistema": "Subsistema"},
-            ),
+            )
+        if light_mode:
+            interchange_fig.update_layout(
+                title={
+                    "text": (
+                        "Saldo médio de intercâmbio por subsistema"
+                        f"<br><sup>Período: {start_date:%d/%m/%Y} a {end_date:%d/%m/%Y}</sup>"
+                    ),
+                    "font": {"size": 26},
+                },
+                font={"size": 20},
+                margin={"t": 110, "r": 45, "b": 85, "l": 110},
+                coloraxis_showscale=False,
+            )
+            interchange_fig.update_xaxes(title_font={"size": 22}, tickfont={"size": 21})
+            interchange_fig.update_yaxes(title_font={"size": 22}, tickfont={"size": 20})
+            interchange_fig.update_traces(
+                texttemplate="%{y:,.1f} MW",
+                textposition="outside",
+                textfont={"size": 20},
+                cliponaxis=False,
+            )
+        show_chart(
+            themed_figure(interchange_fig),
             width="stretch",
+            theme=chart_theme,
+            config={
+                "displaylogo": False,
+                "toImageButtonOptions": {
+                    "format": "png",
+                    "filename": "intercambio_subsistemas",
+                    "width": 1200,
+                    "height": 800,
+                    "scale": 2,
+                },
+            },
         )
         st.caption("Saldo positivo indica importação líquida; saldo negativo indica exportação líquida. A média isolada não determina que o subsistema opere sempre no mesmo sentido.")
         st.subheader("Predominância do intercâmbio no período")
@@ -169,27 +384,127 @@ with overview_tab:
             "horas_exportadoras_pct": "Horas exportadoras (%)",
             "comportamento": "Comportamento",
         })
-        st.dataframe(
-            behavior_table.style.format({
+        behavior_style = behavior_table.style.format({
                 "Saldo médio (MW)": "{:.1f}",
                 "Saldo mediano (MW)": "{:.1f}",
                 "Horas importadoras (%)": "{:.1f}%",
                 "Horas exportadoras (%)": "{:.1f}%",
-            }),
-            width="stretch",
-            hide_index=True,
-        )
-        st.caption("A classificação é feita apenas quando importação ou exportação ocorre em pelo menos 60% das horas selecionadas. Abaixo desse limite, o comportamento é apresentado como bidirecional/alternante.")
+            })
+        if light_mode:
+            behavior_html = behavior_style.hide(axis="index").to_html()
+            st.markdown(
+                f'<div class="tcc-light-table">{behavior_html}</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.dataframe(
+                behavior_style,
+                width="stretch",
+                hide_index=True,
+            )
+        st.caption("Regra descritiva deste trabalho: importação ou exportação é considerada predominante quando ocorre em pelo menos 60% das horas selecionadas. Abaixo desse limite, o intercâmbio é apresentado como alternante; não se trata de classificação oficial do ONS.")
     st.subheader(f"Evolução diária — {subsystem}")
     daily = filtered.set_index("din_instante").resample("1D").agg(carga_media_mw=("val_cargaenergiahomwmed", "mean"), cmo_medio=("val_cmo", "mean")).reset_index()
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=daily["din_instante"], y=daily["carga_media_mw"], name="Carga média (MW)", yaxis="y"))
     fig.add_trace(go.Scatter(x=daily["din_instante"], y=daily["cmo_medio"], name="CMO médio (R$/MWh)", yaxis="y2"))
     fig.update_layout(yaxis={"title": "Carga (MW)"}, yaxis2={"title": "CMO (R$/MWh)", "overlaying": "y", "side": "right"}, hovermode="x unified")
-    st.plotly_chart(fig, width="stretch")
+    show_chart(themed_figure(fig), width="stretch", theme=chart_theme)
+    nuclear_semesters = summarize_nuclear_by_semester(region)
+    if subsystem == "SE" and not nuclear_semesters.empty:
+        st.subheader("Potência nuclear média horária por semestre — SE/CO")
+        nuclear_period_start = nuclear_semesters["inicio"].min()
+        nuclear_period_end = nuclear_semesters["fim"].max()
+        nuclear_chart_title = (
+            "Potência nuclear média horária por semestre — SE/CO"
+            f"<br><sup>Período: {nuclear_period_start:%d/%m/%Y} a {nuclear_period_end:%d/%m/%Y}</sup>"
+        )
+        nuclear_fig = px.bar(
+            nuclear_semesters,
+            x="periodo",
+            y="potencia_media_mw",
+            color="situação",
+            text="potencia_media_mw",
+            color_discrete_map={"Semestre completo": "#7DBDE8", "Período parcial": "#F0A35E"},
+            labels={
+                "periodo": "Semestre",
+                "potencia_media_mw": "Potência média horária (MW)",
+                "situação": "Cobertura",
+                "horas_validas": "Horas válidas",
+                "participacao_media_pct": "Participação média (%)",
+            },
+            hover_data={
+                "horas_validas": True,
+                "participacao_media_pct": ":.2f",
+                "energia_gwh": ":.1f",
+                "potencia_media_mw": ":.1f",
+                "situação": False,
+            },
+            title=nuclear_chart_title,
+            template="plotly_white" if light_mode else "plotly",
+        )
+        nuclear_y_max = float(nuclear_semesters["potencia_media_mw"].max()) * 1.15
+        nuclear_fig.update_traces(
+            texttemplate="%{text:,.1f} MW",
+            textposition="outside",
+            cliponaxis=False,
+            textfont={"size": 20, "color": "#111111"} if light_mode else None,
+        )
+        nuclear_fig.update_layout(
+            yaxis={
+                "range": [0, nuclear_y_max],
+                "title_font": {"color": "#111111", "size": 22} if light_mode else None,
+                "tickfont": {"color": "#111111", "size": 18} if light_mode else None,
+                "gridcolor": "#D9D9D9" if light_mode else None,
+                "linecolor": "#444444" if light_mode else None,
+            },
+            xaxis={
+                "title_font": {"color": "#111111", "size": 22} if light_mode else None,
+                "tickfont": {"color": "#111111", "size": 18} if light_mode else None,
+                "linecolor": "#444444" if light_mode else None,
+            },
+            legend_title_text="Cobertura",
+            margin={"t": 120, "r": 45, "b": 90, "l": 105},
+            paper_bgcolor="white" if light_mode else None,
+            plot_bgcolor="white" if light_mode else None,
+            font={"color": "#111111", "size": 18} if light_mode else None,
+            title_font={"color": "#111111", "size": 28} if light_mode else None,
+            legend={
+                "font": {"color": "#111111", "size": 18},
+                "title": {"font": {"color": "#111111", "size": 19}},
+                "bgcolor": "rgba(255,255,255,0.9)",
+                "orientation": "h",
+                "x": 0.5,
+                "xanchor": "center",
+                "y": 1.01,
+                "yanchor": "bottom",
+            } if light_mode else None,
+        )
+        show_chart(
+            themed_figure(nuclear_fig),
+            width="stretch",
+            theme=chart_theme,
+            config={
+                "displaylogo": False,
+                "toImageButtonOptions": {
+                    "format": "png",
+                    "filename": "geracao_nuclear_semestral",
+                    "width": 1200,
+                    "height": 800,
+                    "scale": 2,
+                },
+            },
+        )
+        latest_nuclear_period = nuclear_semesters.iloc[-1]
+        if not latest_nuclear_period["periodo_completo"]:
+            st.caption(
+                "O último período é parcial: "
+                f"{latest_nuclear_period['inicio']:%d/%m/%Y} a {latest_nuclear_period['fim']:%d/%m/%Y %H:%M}. "
+                "A barra representa a média das horas disponíveis e não o resultado de um semestre completo."
+            )
     csv_download("Baixar comparação em CSV", comparison, "comparacao_subsistemas.csv")
 
-with operation_tab:
+if active_section == "Operação elétrica":
     selected_day = st.date_input("Dia operacional", value=max_date, min_value=min_date, max_value=max_date, key="operation_day")
     day = region[region["din_instante"].dt.date == selected_day].copy()
     if day.empty:
@@ -206,21 +521,22 @@ with operation_tab:
         fig = go.Figure()
         fig.add_trace(go.Scatter(x=day["din_instante"], y=day["val_cargaenergiahomwmed"], fill="tozeroy", name="Carga"))
         fig.update_layout(title="Curva de carga horária", xaxis_title="Hora", yaxis_title="MW", hovermode="x unified")
-        st.plotly_chart(fig, width="stretch")
-        st.plotly_chart(px.line(day, x="din_instante", y="val_cmo", title="CMO semi-horário associado à hora", labels={"din_instante": "Hora", "val_cmo": "R$/MWh"}, line_shape="hv"), width="stretch")
+        show_chart(themed_figure(fig), width="stretch", theme=chart_theme)
+        show_chart(themed_figure(px.line(day, x="din_instante", y="val_cmo", title="CMO semi-horário associado à hora", labels={"din_instante": "Hora", "val_cmo": "R$/MWh"}, line_shape="hv")), width="stretch", theme=chart_theme)
         available_generation = [column for column in GENERATION if column in day and day[column].notna().any()]
         if available_generation and day[available_generation].sum(axis=1, min_count=1).notna().any():
-            st.plotly_chart(px.area(day, x="din_instante", y=available_generation, title="Composição da geração", labels={"value": "Geração (MW)", "variable": "Fonte", "din_instante": "Hora"}), width="stretch")
+            show_chart(themed_figure(px.area(day, x="din_instante", y=available_generation, title="Composição da geração", labels={"value": "Geração (MW)", "variable": "Fonte", "din_instante": "Hora"})), width="stretch", theme=chart_theme)
             if "balanco_geracao_intercambio_carga_mw" in day and day["balanco_geracao_intercambio_carga_mw"].notna().any():
-                st.plotly_chart(
-                    px.line(
+                show_chart(
+                    themed_figure(px.line(
                         day,
                         x="din_instante",
                         y="balanco_geracao_intercambio_carga_mw",
                         title="Balanço geração + intercâmbio − carga",
                         labels={"balanco_geracao_intercambio_carga_mw": "Balanço aproximado (MW)", "din_instante": "Hora"},
-                    ),
+                    )),
                     width="stretch",
+                    theme=chart_theme,
                 )
                 st.caption("Indicador aproximado: incorpora o saldo de intercâmbio verificado, mas ainda não representa margem de reserva nem contabiliza explicitamente todas as perdas e componentes do balanço.")
             elif "balanco_geracao_carga_proxy_mw" in day:
@@ -239,24 +555,235 @@ with operation_tab:
                 var_name="Grandeza",
                 value_name="MW",
             )
-            st.plotly_chart(px.line(exchange_chart, x="din_instante", y="MW", color="Grandeza", title="Importação, exportação e saldo verificados"), width="stretch")
+            show_chart(themed_figure(px.line(exchange_chart, x="din_instante", y="MW", color="Grandeza", title="Importação, exportação e saldo verificados")), width="stretch", theme=chart_theme)
         else:
             st.info("Intercâmbio indisponível nesta matriz. Refaça a coleta para incorporar o novo conjunto do ONS.")
         day_alerts = day[(day.get("fator_carga_observado", 0) >= load_alert) | (day.get("rampa_carga_pct_h", 0).abs() >= ramp_alert) | (day["val_cmo"] >= cmo_alert) | day.get("anomalia_operacional", pd.Series(False, index=day.index)).fillna(False)]
         st.subheader("Eventos definidos pelo usuário")
-        st.dataframe(day_alerts[[c for c in ("din_instante", "val_cargaenergiahomwmed", "fator_carga_observado", "rampa_carga_mw_h", "rampa_carga_pct_h", "val_cmo", "escore_anomalia_rampa", "escore_anomalia_cmo", "regime_operacional") if c in day_alerts]], width="stretch", hide_index=True)
+        event_labels = {
+            "din_instante": "Data e hora",
+            "val_cargaenergiahomwmed": "Carga (MW)",
+            "fator_carga_observado": "Carga relativa",
+            "rampa_carga_mw_h": "Rampa de carga (MW/h)",
+            "rampa_carga_pct_h": "Rampa de carga (%/h)",
+            "val_cmo": "CMO (R$/MWh)",
+            "escore_anomalia_rampa": "Escore de anomalia da rampa",
+            "escore_anomalia_cmo": "Escore de anomalia do CMO",
+            "regime_operacional": "Regime operacional",
+        }
+        events_display = day_alerts[
+            [column for column in event_labels if column in day_alerts]
+        ].rename(columns=event_labels)
+        if "Data e hora" in events_display:
+            events_display["Data e hora"] = events_display["Data e hora"].dt.strftime("%d/%m/%Y %H:%M")
+        event_formats = {
+            name: (lambda value, digits=decimals: br_number(value, digits))
+            for name, decimals in {
+                "Carga (MW)": 1, "Carga relativa": 4,
+                "Rampa de carga (MW/h)": 1, "Rampa de carga (%/h)": 2,
+                "CMO (R$/MWh)": 2, "Escore de anomalia da rampa": 3,
+                "Escore de anomalia do CMO": 3,
+            }.items() if name in events_display
+        }
+        events_style = events_display.style.format(event_formats, escape="html")
+        if events_display.empty:
+            st.info("Nenhum evento encontrado para o dia e os limites selecionados.")
+        elif light_mode:
+            st.markdown(
+                f'<div class="tcc-light-table">{events_style.hide(axis="index").to_html()}</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.dataframe(events_style, width="stretch", hide_index=True)
         csv_download("Baixar dia operacional", day, f"operacao_{subsystem}_{selected_day}.csv")
 
-with forecast_tab:
+if active_section == "Previsão D+1":
     metrics = data["metrics"]
     metrics = metrics[metrics["id_subsistema"].astype(str) == subsystem].sort_values("mae_mw")
     st.subheader("Backtesting temporal com janelas expansivas")
     st.caption("Todas as previsões são D+1: cada hora usa apenas informações disponíveis pelo menos 24 horas antes. R² é coeficiente de determinação, não porcentagem de acerto.")
-    st.dataframe(metrics.style.format({"mae_mw": "{:.1f}", "rmse_mw": "{:.1f}", "mape_pct": "{:.2f}%", "smape_pct": "{:.2f}%", "r2": "{:.3f}"}), width="stretch", hide_index=True)
+    metrics_display = metrics.rename(columns={
+        "modelo": "Modelo",
+        "mae_mw": "MAE (MW)",
+        "rmse_mw": "RMSE (MW)",
+        "mape_pct": "MAPE (%)",
+        "smape_pct": "sMAPE (%)",
+        "r2": "R²",
+        "amostras": "Amostras",
+        "id_subsistema": "Subsistema",
+    })
+    metrics_export = metrics_display.copy()
+    for column, decimals in (
+        ("MAE (MW)", 1), ("RMSE (MW)", 1),
+        ("MAPE (%)", 2), ("sMAPE (%)", 2), ("R²", 3),
+    ):
+        metrics_export[column] = metrics_export[column].map(
+            lambda value, places=decimals, name=column:
+                br_number(value, places) + ("%" if "(%)" in name else "")
+        )
+    metrics_figure = go.Figure(go.Table(
+        columnwidth=[190, 120, 120, 120, 120, 90, 100, 120],
+        header={
+            "values": [f"<b>{column}</b>" for column in metrics_export.columns],
+            "fill_color": "#2F5597" if light_mode else "#31333F",
+            "font": {"color": "#FFFFFF", "size": 18},
+            "line": {"color": "#A6B0BF" if light_mode else "#555866", "width": 1},
+            "align": "center",
+            "height": 44,
+        },
+        cells={
+            "values": [metrics_export[column] for column in metrics_export.columns],
+            "fill_color": "#FFFFFF" if light_mode else "#0E1117",
+            "font": {"color": "#111111" if light_mode else "#FAFAFA", "size": 17},
+            "line": {"color": "#A6B0BF" if light_mode else "#555866", "width": 1},
+            "align": ["left"] + ["center"] * (len(metrics_export.columns) - 1),
+            "height": 42,
+        },
+    ))
+    metrics_figure.update_layout(
+        title=f"Desempenho dos modelos de previsão — {subsystem}",
+        title_font={"size": 24, "color": "#111111" if light_mode else "#FAFAFA"},
+        paper_bgcolor="#FFFFFF" if light_mode else "#0E1117",
+        margin={"t": 75, "r": 20, "b": 25, "l": 20},
+        height=75 + 44 + 42 * len(metrics_export) + 25,
+    )
+    show_chart(
+        metrics_figure,
+        width="stretch",
+        theme=chart_theme,
+        config={"toImageButtonOptions": {"filename": "metricas_previsao"}},
+    )
     backtest = data["backtest"]
     backtest = backtest[backtest["id_subsistema"].astype(str) == subsystem].sort_values("din_instante").tail(14 * 24)
     chart_data = backtest.melt(id_vars=["din_instante"], value_vars=[c for c in ("real_mw", "Random Forest", "Persistência 24h", "Sazonal 168h", "Média 24h/168h") if c in backtest], var_name="série", value_name="MW")
-    st.plotly_chart(px.line(chart_data, x="din_instante", y="MW", color="série", title="Últimas duas semanas do backtesting"), width="stretch")
+    show_chart(themed_figure(px.line(chart_data, x="din_instante", y="MW", color="série", title="Últimas duas semanas do backtesting")), width="stretch", theme=chart_theme)
+    st.subheader("Autocorrelação dos resíduos")
+    acf_rows = []
+    for region_id, regional_backtest in data["backtest"].groupby("id_subsistema"):
+        fold_correlations = []
+        for _, fold_data in regional_backtest.groupby("fold"):
+            fold_data = fold_data.sort_values("din_instante").set_index("din_instante")
+            residuals = (fold_data["real_mw"] - fold_data["Random Forest"]).asfreq("h")
+            fold_correlations.append({
+                lag: residuals.autocorr(lag=lag)
+                for lag in range(1, 49)
+                if len(residuals) > lag + 1
+            })
+        if fold_correlations:
+            mean_correlations = pd.DataFrame(fold_correlations).mean()
+            acf_rows.extend(
+                {"Subsistema": str(region_id), "Defasagem (h)": int(lag), "Autocorrelação": float(value)}
+                for lag, value in mean_correlations.items() if pd.notna(value)
+            )
+    acf_data = pd.DataFrame(acf_rows)
+    if not acf_data.empty:
+        acf_regions = [region_id for region_id in ("N", "NE", "S", "SE")
+                       if region_id in acf_data["Subsistema"].values]
+        acf_figure = make_subplots(
+            rows=2, cols=2,
+            subplot_titles=[{"N": "Norte", "NE": "Nordeste", "S": "Sul",
+                             "SE": "Sudeste/Centro-Oeste"}[region_id] for region_id in acf_regions],
+            vertical_spacing=0.20, horizontal_spacing=0.14,
+        )
+        for index, region_id in enumerate(acf_regions):
+            row, col = index // 2 + 1, index % 2 + 1
+            regional_acf = acf_data[acf_data["Subsistema"] == region_id]
+            acf_figure.add_trace(
+                go.Bar(
+                    x=regional_acf["Defasagem (h)"], y=regional_acf["Autocorrelação"],
+                    marker_color="#3282B8", showlegend=False,
+                    hovertemplate="Defasagem: %{x} h<br>Autocorrelação: %{y:.3f}<extra></extra>",
+                ),
+                row=row, col=col,
+            )
+            acf_figure.update_xaxes(title_text="Defasagem (h)", dtick=12, row=row, col=col)
+            acf_figure.update_yaxes(title_text="Autocorrelação", range=[-1, 1], row=row, col=col)
+            acf_figure.add_hline(y=0, line_color="#888888", line_width=1, row=row, col=col)
+        acf_figure.update_layout(
+            title="Autocorrelação dos resíduos — Random Forest",
+            height=800, margin={"t": 100, "b": 80, "l": 90, "r": 45},
+        )
+        acf_figure.update_annotations(font_size=20)
+        show_chart(
+            themed_figure(acf_figure), width="stretch", theme=chart_theme,
+            config={"toImageButtonOptions": {
+                "filename": "autocorrelacao_residuos", "width": 1400, "height": 1000,
+            }},
+        )
+        st.caption(
+            "Resíduo = carga observada − previsão. Cada barra mostra a média da autocorrelação "
+            "calculada separadamente nas janelas de teste. Valores positivos indicam que erros "
+            "separados pela defasagem tendem a ter o mesmo sentido. São usados todos os testes "
+            "disponíveis dos quatro subsistemas."
+        )
+        csv_download("Baixar autocorrelação em CSV", acf_data, "autocorrelacao_residuos.csv")
+    st.subheader("Resíduos em função da carga prevista")
+    residual_data = data["backtest"][[
+        "din_instante", "fold", "id_subsistema", "real_mw", "Random Forest",
+    ]].copy()
+    residual_data["residuo_mw"] = residual_data["real_mw"] - residual_data["Random Forest"]
+    residual_data = residual_data.dropna(subset=["real_mw", "Random Forest", "residuo_mw"])
+    if not residual_data.empty:
+        residual_regions = [
+            region_id for region_id in ("N", "NE", "S", "SE")
+            if region_id in residual_data["id_subsistema"].astype(str).values
+        ]
+        residual_figure = make_subplots(
+            rows=2, cols=2,
+            subplot_titles=[
+                {"N": "Norte", "NE": "Nordeste", "S": "Sul",
+                 "SE": "Sudeste/Centro-Oeste"}[region_id]
+                for region_id in residual_regions
+            ],
+            vertical_spacing=0.20, horizontal_spacing=0.16,
+        )
+        for index, region_id in enumerate(residual_regions):
+            row, col = index // 2 + 1, index % 2 + 1
+            points = residual_data[residual_data["id_subsistema"].astype(str) == region_id]
+            residual_figure.add_trace(
+                go.Scatter(
+                    x=points["Random Forest"], y=points["residuo_mw"],
+                    mode="markers", showlegend=False,
+                    marker={"color": "#3282B8", "size": 6, "opacity": 0.55},
+                    customdata=points[["din_instante", "fold"]].astype(str).to_numpy(),
+                    hovertemplate=(
+                        "Carga prevista: %{x:,.1f} MW<br>Resíduo: %{y:,.1f} MW"
+                        "<br>Instante: %{customdata[0]}<br>Janela: %{customdata[1]}<extra></extra>"
+                    ),
+                ),
+                row=row, col=col,
+            )
+            residual_figure.add_hline(
+                y=0, line_color="#D64545", line_width=2, row=row, col=col,
+            )
+            residual_figure.update_xaxes(title_text="Carga prevista (MW)", row=row, col=col)
+            residual_figure.update_yaxes(title_text="Resíduo (MW)", row=row, col=col)
+        residual_figure.update_layout(
+            title="Resíduos versus carga prevista — Random Forest",
+            height=800, margin={"t": 100, "b": 80, "l": 100, "r": 45},
+        )
+        residual_figure.update_annotations(font_size=20)
+        show_chart(
+            themed_figure(residual_figure), width="stretch", theme=chart_theme,
+            config={"toImageButtonOptions": {
+                "filename": "residuos_carga_prevista", "width": 1400, "height": 1000,
+            }},
+        )
+        st.caption(
+            "Cada ponto representa uma previsão fora da amostra. Resíduo = carga observada − "
+            "carga prevista: valores positivos indicam subestimação e negativos, superestimação. "
+            "A linha vermelha indica erro zero. Os eixos usam escalas próprias por subsistema; "
+            "a dispersão deve ser interpretada considerando o nível de carga de cada região."
+        )
+        csv_download(
+            "Baixar resíduos em CSV",
+            residual_data.rename(columns={
+                "din_instante": "Data e hora", "fold": "Janela",
+                "id_subsistema": "Subsistema", "real_mw": "Carga observada (MW)",
+                "Random Forest": "Carga prevista (MW)", "residuo_mw": "Resíduo (MW)",
+            }),
+            "residuos_previsao.csv",
+        )
     future = data["future"]
     future = future[future["id_subsistema"].astype(str) == subsystem].sort_values("din_instante")
     champion = str(future["modelo_recomendado"].iloc[0])
@@ -271,20 +798,20 @@ with forecast_tab:
     fig.add_trace(go.Scatter(x=future["din_instante"], y=future["limite_inferior_90_mw"], fill="tonexty", fillcolor="rgba(86, 77, 185, .18)", line={"width": 0}, name="Intervalo empírico de 90%"))
     fig.add_trace(go.Scatter(x=future["din_instante"], y=future["previsao_mw"], name=champion, line={"color": "#564db9", "width": 3}))
     fig.update_layout(title=f"Previsão das próximas 24 horas — {champion}", yaxis_title="Carga (MW)", hovermode="x unified")
-    st.plotly_chart(fig, width="stretch")
+    show_chart(themed_figure(fig), width="stretch", theme=chart_theme)
     importance = data["importance"]
     importance = importance[importance["id_subsistema"].astype(str) == subsystem].sort_values("importancia", ascending=True)
-    st.plotly_chart(px.bar(importance, x="importancia", y="variavel", orientation="h", title="Importância das variáveis no modelo final"), width="stretch")
+    show_chart(themed_figure(px.bar(importance, x="importancia", y="variavel", orientation="h", title="Importância das variáveis no modelo final")), width="stretch", theme=chart_theme)
     csv_download("Baixar previsão D+1", future, f"previsao_24h_{subsystem}.csv")
 
-with cluster_tab:
+if active_section == "Regimes operacionais":
     st.subheader("Identificação de padrões operacionais por subsistema")
     st.caption("O número de clusters é escolhido pelo maior Silhouette entre soluções com grupo mínimo de 5%. Davies–Bouldin, Calinski–Harabasz e estabilidade ARI permanecem visíveis para auditoria.")
     validation = data["cluster_validation"]
     validation = validation[validation["id_subsistema"].astype(str) == subsystem]
     selected_k = int(validation["k_selecionado"].iloc[0])
     v1, v2 = st.columns([2, 1])
-    v1.plotly_chart(px.line(validation, x="k", y="silhouette", markers=True, title="Seleção do número de clusters"), width="stretch")
+    show_chart(themed_figure(px.line(validation, x="k", y="silhouette", markers=True, title="Seleção do número de clusters")), container=v1, width="stretch", theme=chart_theme)
     v2.metric("k selecionado", selected_k)
     v2.metric("Silhouette", f"{validation.loc[validation['k'] == selected_k, 'silhouette'].iloc[0]:.3f}")
     v2.metric("Estabilidade ARI", f"{validation.loc[validation['k'] == selected_k, 'estabilidade_ari'].iloc[0]:.3f}")
@@ -294,28 +821,205 @@ with cluster_tab:
         global_k = int(global_validation["k_selecionado"].iloc[0])
         global_selected = global_validation[global_validation["k"] == global_k].iloc[0]
         regional_selected = validation[validation["k"] == selected_k].iloc[0]
-        st.dataframe(pd.DataFrame([
+        cluster_comparison = pd.DataFrame([
             {"escopo": f"Regional — {subsystem}", "k": selected_k, "silhouette": regional_selected["silhouette"], "davies_bouldin": regional_selected["davies_bouldin"], "estabilidade_ari": regional_selected["estabilidade_ari"]},
             {"escopo": "Modelo único nacional", "k": global_k, "silhouette": global_selected["silhouette"], "davies_bouldin": global_selected["davies_bouldin"], "estabilidade_ari": global_selected["estabilidade_ari"]},
-        ]), width="stretch", hide_index=True)
+        ]).rename(columns={
+            "escopo": "Escopo", "k": "Número de grupos",
+            "silhouette": "Silhouette", "davies_bouldin": "Davies–Bouldin",
+            "estabilidade_ari": "Estabilidade (ARI)",
+        })
+        cluster_style = cluster_comparison.style.format(
+            {name: lambda value: br_number(value, 4)
+             for name in ("Silhouette", "Davies–Bouldin", "Estabilidade (ARI)")},
+            escape="html",
+        )
+        if light_mode:
+            st.markdown(
+                f'<div class="tcc-light-table">{cluster_style.hide(axis="index").to_html()}</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.dataframe(cluster_style, width="stretch", hide_index=True)
     sample = sample_valid_regimes(filtered)
     if "regime_operacional" in sample:
-        st.plotly_chart(px.scatter(sample, x="val_cargaenergiahomwmed", y="val_cmo", color="regime_operacional", hover_data=["din_instante"], title="Regimes no espaço carga × CMO", labels={"val_cargaenergiahomwmed": "Carga (MW)", "val_cmo": "CMO (R$/MWh)"}), width="stretch")
+        show_chart(themed_figure(px.scatter(sample, x="val_cargaenergiahomwmed", y="val_cmo", color="regime_operacional", hover_data=["din_instante"], title="Regimes no espaço carga × CMO", labels={"val_cargaenergiahomwmed": "Carga (MW)", "val_cmo": "CMO (R$/MWh)", "regime_operacional": "Regime operacional", "din_instante": "Data e hora"})), width="stretch", theme=chart_theme)
     centroids = data["centroids"]
     centroids = centroids[centroids["id_subsistema"].astype(str) == subsystem]
     st.subheader("Centroides em unidades físicas")
-    st.dataframe(centroids, width="stretch", hide_index=True)
+    centroid_display = centroids.rename(columns={
+        "fator_carga_observado": "Carga relativa",
+        "val_cmo": "CMO (R$/MWh)",
+        "rampa_carga_pct_h": "Rampa de carga (%/h)",
+        "participacao_termica_pct": "Participação térmica (%)",
+        "cluster_id": "Identificador do grupo",
+        "indice_regime": "Índice do regime",
+        "regime_operacional": "Regime operacional",
+        "id_subsistema": "Subsistema",
+    })
+    centroid_style = centroid_display.style.format(
+        {name: lambda value: br_number(value, 4)
+         for name in ("Carga relativa", "CMO (R$/MWh)", "Rampa de carga (%/h)",
+                      "Participação térmica (%)", "Índice do regime")
+         if name in centroid_display},
+        escape="html",
+    )
+    if light_mode:
+        st.markdown(
+            f'<div class="tcc-light-table">{centroid_style.hide(axis="index").to_html()}</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.dataframe(centroid_style, width="stretch", hide_index=True)
 
-with quality_tab:
+    if not centroids.empty:
+        centroid_variables = [
+            ("fator_carga_observado", "Carga relativa", "Carga relativa", 3),
+            ("val_cmo", "Custo Marginal de Operação", "CMO (R$/MWh)", 1),
+            ("rampa_carga_pct_h", "Rampa de carga", "Rampa (%/h)", 2),
+            ("participacao_termica_pct", "Participação térmica", "Participação (%)", 2),
+        ]
+        ordered_centroids = centroids.sort_values("cluster_id")
+        centroid_figure = make_subplots(
+            rows=2, cols=2,
+            subplot_titles=[item[1] for item in centroid_variables],
+            vertical_spacing=0.22, horizontal_spacing=0.17,
+        )
+        group_colors = ["#3282B8", "#E69F45", "#65A86E", "#9467BD", "#CC6677", "#777777"]
+        for index, (variable, _, unit, decimals) in enumerate(centroid_variables):
+            row, col = index // 2 + 1, index % 2 + 1
+            for group_index, (_, centroid) in enumerate(ordered_centroids.iterrows()):
+                group_name = f"Grupo {int(centroid['cluster_id'])}"
+                value = float(centroid[variable])
+                centroid_figure.add_trace(
+                    go.Bar(
+                        x=[group_name], y=[value],
+                        name=group_name, legendgroup=group_name,
+                        showlegend=index == 0,
+                        marker_color=group_colors[group_index % len(group_colors)],
+                        text=[br_number(value, decimals)],
+                        textposition="outside", cliponaxis=False,
+                        textfont={"size": 20},
+                        hovertemplate=f"{group_name}<br>{unit}: %{{y:.{decimals}f}}<extra></extra>",
+                    ),
+                    row=row, col=col,
+                )
+            values = ordered_centroids[variable].dropna()
+            low, high = min(0.0, float(values.min())), max(0.0, float(values.max()))
+            padding = max(high - low, 0.01) * 0.22
+            centroid_figure.update_yaxes(
+                title_text=unit,
+                range=[low - padding if low < 0 else 0, high + padding],
+                row=row, col=col,
+            )
+            centroid_figure.update_xaxes(title_text="Grupo", row=row, col=col)
+            centroid_figure.add_hline(y=0, line_color="#888888", line_width=1, row=row, col=col)
+        centroid_figure.update_layout(
+            title=f"Características médias dos grupos — {subsystem}",
+            height=850,
+            margin={"t": 140, "b": 80, "l": 100, "r": 50},
+            legend={"orientation": "h", "x": 0.5, "xanchor": "center",
+                    "y": 1.12, "yanchor": "bottom"},
+            bargap=0.35,
+        )
+        centroid_figure.update_annotations(font_size=20)
+        show_chart(
+            themed_figure(centroid_figure), width="stretch", theme=chart_theme,
+            config={"toImageButtonOptions": {
+                "filename": "centroides_clusters", "width": 1400, "height": 1100,
+            }},
+        )
+        st.caption(
+            "Valores centrais dos grupos nas unidades originais, obtidos a partir da base "
+            "usada no agrupamento. Cada painel possui sua própria escala. Os números dos grupos "
+            "são identificadores e não representam níveis de risco. "
+            "O período selecionado na barra lateral não recalcula os centroides."
+        )
+        csv_download("Baixar centroides em CSV", centroid_display, "centroides_clusters.csv")
+
+if active_section == "Qualidade e origem":
     quality = data["quality"]
     reports = [quality.get("macro", {}), quality.get("micro", {})]
-    qcols = st.columns(max(1, len(reports)))
-    for column, report in zip(qcols, reports):
-        column.metric(report.get("dataset", "Base"), f"{report.get('quality_score', 0):.1f}/100")
-        column.caption(f"{report.get('rows', 0):,} registros • {report.get('start', 'N/D')} a {report.get('end', 'N/D')}".replace(",", "."))
+    quality_summary_rows = []
+    for report in reports:
+        show_time = report.get("expected_frequency_minutes", 0) < 1440
+        issue_counts = {
+            item.get("classification"): int(item.get("count", 0))
+            for item in report.get("issue_summary", [])
+        }
+        quality_summary_rows.append(
+            {
+                "Base": quality_dataset_label(report.get("dataset", "Base")),
+                "Nota": f"{report.get('quality_score', 0):.1f}/100",
+                "Registros": f"{report.get('rows', 0):,}".replace(",", "."),
+                "Período": (
+                    f"{format_quality_datetime(report.get('start'), include_time=show_time)}"
+                    f"<br>a {format_quality_datetime(report.get('end'), include_time=show_time)}"
+                ),
+                "Ausências relevantes": f"{issue_counts.get('Ausência relevante', 0):,}".replace(",", "."),
+                "Não aplicáveis": f"{issue_counts.get('Não aplicável', 0):,}".replace(",", "."),
+            }
+        )
+    quality_summary = pd.DataFrame(quality_summary_rows)
+    quality_header_color = "#2F5597" if light_mode else "#31333F"
+    quality_cell_color = "#FFFFFF" if light_mode else "#0E1117"
+    quality_font_color = "#111111" if light_mode else "#FAFAFA"
+    quality_figure = go.Figure(
+        data=[
+            go.Table(
+                columnwidth=[125, 95, 105, 245, 155, 135],
+                header={
+                    "values": [f"<b>{column}</b>" for column in quality_summary.columns],
+                    "fill_color": quality_header_color,
+                    "line": {"color": "#A6B0BF" if light_mode else "#555866", "width": 1},
+                    "font": {"color": "#FFFFFF", "size": 18},
+                    "align": "center",
+                    "height": 42,
+                },
+                cells={
+                    "values": [quality_summary[column] for column in quality_summary.columns],
+                    "fill_color": quality_cell_color,
+                    "line": {"color": "#A6B0BF" if light_mode else "#555866", "width": 1},
+                    "font": {"color": quality_font_color, "size": 17},
+                    "align": "center",
+                    "height": 72,
+                },
+            )
+        ]
+    )
+    # O Plotly pode ampliar linhas com <br>; reserve folga para a última linha.
+    quality_figure_height = 80 + 42 + 80 * len(quality_summary) + 30
+    quality_figure.update_layout(
+        title="Resumo da qualidade dos dados",
+        title_font={"color": quality_font_color, "size": 26},
+        paper_bgcolor=quality_cell_color,
+        margin={"t": 80, "r": 25, "b": 30, "l": 25},
+        height=quality_figure_height,
+    )
+    show_chart(
+        quality_figure,
+        width="stretch",
+        theme=chart_theme,
+        config={
+            "displaylogo": False,
+            "toImageButtonOptions": {
+                "format": "png",
+                "filename": "qualidade_dados",
+                "width": 1400,
+                "height": quality_figure_height,
+                "scale": 2,
+            },
+        },
+    )
+    st.caption(
+        "Os dados ausentes foram mantidos sem substituição por zero. "
+        "Campos que não se aplicam a determinados subsistemas não reduziram a nota de qualidade."
+    )
     for report in reports:
         for warning in report.get("warnings", []):
-            message = f"{report.get('dataset', 'Base')}: {warning}"
+            if "valores ausentes relevantes" in warning or "ausências classificadas como não aplicáveis" in warning:
+                continue
+            message = f"{quality_dataset_label(report.get('dataset', 'Base'))}: {humanize_quality_text(warning)}"
             if "não aplicáveis" in warning or "ocorrências operacionais" in warning:
                 st.info(message)
             else:
@@ -343,14 +1047,39 @@ with quality_tab:
         )
         issue_summary["Afeta a nota"] = issue_summary["Afeta a nota"].map({True: "Sim", False: "Não"})
         st.subheader("Classificação das ocorrências")
-        st.dataframe(issue_summary, width="stretch", hide_index=True)
+        if light_mode:
+            issue_html = issue_summary.to_html(
+                index=False,
+                border=0,
+                formatters={"Ocorrências": lambda value: f"{int(value):,}".replace(",", ".")},
+                escape=True,
+            )
+            st.markdown(
+                f'<div class="tcc-light-table">{issue_html}</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.dataframe(issue_summary, width="stretch", hide_index=True)
     st.subheader("Completude da matriz horária")
     missing_pct = micro_report.get(
         "actionable_missing_percent_by_column",
         micro_report.get("missing_percent_by_column", {}),
     )
-    missing = pd.DataFrame({"coluna": list(missing_pct.keys()), "ausencia_pct": list(missing_pct.values())})
+    missing = pd.DataFrame({
+        "Grandeza": [quality_column_label(column) for column in missing_pct],
+        "Ausência (%)": list(missing_pct.values()),
+    })
     if not missing.empty:
-        st.plotly_chart(px.bar(missing.sort_values("ausencia_pct"), x="ausencia_pct", y="coluna", orientation="h", title="Percentual de ausências relevantes"), width="stretch")
+        show_chart(
+            themed_figure(px.bar(
+                missing.sort_values("Ausência (%)"),
+                x="Ausência (%)",
+                y="Grandeza",
+                orientation="h",
+                title="Percentual de ausências relevantes",
+            )),
+            width="stretch",
+            theme=chart_theme,
+        )
     with st.expander("Manifesto das fontes e hashes SHA-256"):
         st.json(data["manifest"], expanded=False)
