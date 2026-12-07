@@ -403,7 +403,7 @@ if active_section == "Visão sistêmica":
                 hide_index=True,
             )
         st.caption("Regra descritiva deste trabalho: importação ou exportação é considerada predominante quando ocorre em pelo menos 60% das horas selecionadas. Abaixo desse limite, o intercâmbio é apresentado como alternante; não se trata de classificação oficial do ONS.")
-    st.subheader(f"Evolução diária — {subsystem}")
+    st.subheader(f"Evolução diária ({subsystem})")
     daily = filtered.set_index("din_instante").resample("1D").agg(carga_media_mw=("val_cargaenergiahomwmed", "mean"), cmo_medio=("val_cmo", "mean")).reset_index()
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=daily["din_instante"], y=daily["carga_media_mw"], name="Carga média (MW)", yaxis="y"))
@@ -412,12 +412,11 @@ if active_section == "Visão sistêmica":
     show_chart(themed_figure(fig), width="stretch", theme=chart_theme)
     nuclear_semesters = summarize_nuclear_by_semester(region)
     if subsystem == "SE" and not nuclear_semesters.empty:
-        st.subheader("Potência nuclear média horária por semestre — SE/CO")
+        st.subheader("Potência nuclear média horária por semestre (SE/CO)")
         nuclear_period_start = nuclear_semesters["inicio"].min()
         nuclear_period_end = nuclear_semesters["fim"].max()
-        nuclear_chart_title = (
-            "Potência nuclear média horária por semestre — SE/CO"
-            f"<br><sup>Período: {nuclear_period_start:%d/%m/%Y} a {nuclear_period_end:%d/%m/%Y}</sup>"
+        st.caption(
+            f"Período: {nuclear_period_start:%d/%m/%Y} a {nuclear_period_end:%d/%m/%Y}"
         )
         nuclear_fig = px.bar(
             nuclear_semesters,
@@ -440,7 +439,6 @@ if active_section == "Visão sistêmica":
                 "potencia_media_mw": ":.1f",
                 "situação": False,
             },
-            title=nuclear_chart_title,
             template="plotly_white" if light_mode else "plotly",
         )
         nuclear_y_max = float(nuclear_semesters["potencia_media_mw"].max()) * 1.15
@@ -451,6 +449,7 @@ if active_section == "Visão sistêmica":
             textfont={"size": 20, "color": "#111111"} if light_mode else None,
         )
         nuclear_fig.update_layout(
+            title_text="",
             yaxis={
                 "range": [0, nuclear_y_max],
                 "title_font": {"color": "#111111", "size": 22} if light_mode else None,
@@ -464,7 +463,7 @@ if active_section == "Visão sistêmica":
                 "linecolor": "#444444" if light_mode else None,
             },
             legend_title_text="Cobertura",
-            margin={"t": 120, "r": 45, "b": 90, "l": 105},
+            margin={"t": 70, "r": 45, "b": 90, "l": 105},
             paper_bgcolor="white" if light_mode else None,
             plot_bgcolor="white" if light_mode else None,
             font={"color": "#111111", "size": 18} if light_mode else None,
@@ -555,7 +554,21 @@ if active_section == "Operação elétrica":
                 var_name="Grandeza",
                 value_name="MW",
             )
-            show_chart(themed_figure(px.line(exchange_chart, x="din_instante", y="MW", color="Grandeza", title="Importação, exportação e saldo verificados")), width="stretch", theme=chart_theme)
+            exchange_chart["Grandeza"] = exchange_chart["Grandeza"].replace({
+                "importacao_mw": "Importação",
+                "exportacao_mw": "Exportação",
+                "saldo_intercambio_mw": "Saldo de intercâmbio",
+            })
+            exchange_fig = px.line(
+                exchange_chart,
+                x="din_instante",
+                y="MW",
+                color="Grandeza",
+                labels={"din_instante": "Data e hora"},
+                title="Importação, exportação e saldo verificados",
+            )
+            exchange_fig.update_layout(legend_title_text="")
+            show_chart(themed_figure(exchange_fig), width="stretch", theme=chart_theme)
         else:
             st.info("Intercâmbio indisponível nesta matriz. Refaça a coleta para incorporar o novo conjunto do ONS.")
         day_alerts = day[(day.get("fator_carga_observado", 0) >= load_alert) | (day.get("rampa_carga_pct_h", 0).abs() >= ramp_alert) | (day["val_cmo"] >= cmo_alert) | day.get("anomalia_operacional", pd.Series(False, index=day.index)).fillna(False)]
@@ -641,7 +654,7 @@ if active_section == "Previsão D+1":
         },
     ))
     metrics_figure.update_layout(
-        title=f"Desempenho dos modelos de previsão — {subsystem}",
+        title=f"Desempenho dos modelos de previsão ({subsystem})",
         title_font={"size": 24, "color": "#111111" if light_mode else "#FAFAFA"},
         paper_bgcolor="#FFFFFF" if light_mode else "#0E1117",
         margin={"t": 75, "r": 20, "b": 25, "l": 20},
@@ -656,7 +669,18 @@ if active_section == "Previsão D+1":
     backtest = data["backtest"]
     backtest = backtest[backtest["id_subsistema"].astype(str) == subsystem].sort_values("din_instante").tail(14 * 24)
     chart_data = backtest.melt(id_vars=["din_instante"], value_vars=[c for c in ("real_mw", "Random Forest", "Persistência 24h", "Sazonal 168h", "Média 24h/168h") if c in backtest], var_name="série", value_name="MW")
-    show_chart(themed_figure(px.line(chart_data, x="din_instante", y="MW", color="série", title="Últimas duas semanas do backtesting")), width="stretch", theme=chart_theme)
+    chart_data["série"] = chart_data["série"].replace({"real_mw": "Carga observada"})
+    backtest_fig = px.line(
+        chart_data,
+        x="din_instante",
+        y="MW",
+        color="série",
+        labels={"din_instante": "Data e hora"},
+        title="Últimas duas semanas do backtesting",
+    )
+    backtest_fig.update_layout(legend_title_text="")
+    backtest_fig.update_xaxes(tickformat="%d/%m\n%Y", hoverformat="%d/%m/%Y %H:%M")
+    show_chart(themed_figure(backtest_fig), width="stretch", theme=chart_theme)
     st.subheader("Autocorrelação dos resíduos")
     acf_rows = []
     for region_id, regional_backtest in data["backtest"].groupby("id_subsistema"):
@@ -822,7 +846,7 @@ if active_section == "Regimes operacionais":
         global_selected = global_validation[global_validation["k"] == global_k].iloc[0]
         regional_selected = validation[validation["k"] == selected_k].iloc[0]
         cluster_comparison = pd.DataFrame([
-            {"escopo": f"Regional — {subsystem}", "k": selected_k, "silhouette": regional_selected["silhouette"], "davies_bouldin": regional_selected["davies_bouldin"], "estabilidade_ari": regional_selected["estabilidade_ari"]},
+            {"escopo": f"Regional ({subsystem})", "k": selected_k, "silhouette": regional_selected["silhouette"], "davies_bouldin": regional_selected["davies_bouldin"], "estabilidade_ari": regional_selected["estabilidade_ari"]},
             {"escopo": "Modelo único nacional", "k": global_k, "silhouette": global_selected["silhouette"], "davies_bouldin": global_selected["davies_bouldin"], "estabilidade_ari": global_selected["estabilidade_ari"]},
         ]).rename(columns={
             "escopo": "Escopo", "k": "Número de grupos",
@@ -843,7 +867,30 @@ if active_section == "Regimes operacionais":
             st.dataframe(cluster_style, width="stretch", hide_index=True)
     sample = sample_valid_regimes(filtered)
     if "regime_operacional" in sample:
-        show_chart(themed_figure(px.scatter(sample, x="val_cargaenergiahomwmed", y="val_cmo", color="regime_operacional", hover_data=["din_instante"], title="Regimes no espaço carga × CMO", labels={"val_cargaenergiahomwmed": "Carga (MW)", "val_cmo": "CMO (R$/MWh)", "regime_operacional": "Regime operacional", "din_instante": "Data e hora"})), width="stretch", theme=chart_theme)
+        sample = sample.copy()
+        sample["hover_data_hora"] = sample["din_instante"].dt.strftime("%d/%m/%Y %H:%M")
+        sample["hover_carga"] = sample["val_cargaenergiahomwmed"].map(lambda value: br_number(value, 1))
+        sample["hover_cmo"] = sample["val_cmo"].map(lambda value: br_number(value, 2))
+        regime_fig = px.scatter(
+            sample,
+            x="val_cargaenergiahomwmed",
+            y="val_cmo",
+            color="regime_operacional",
+            custom_data=["regime_operacional", "hover_data_hora", "hover_carga", "hover_cmo"],
+            title="Regimes no espaço carga × CMO",
+            labels={
+                "val_cargaenergiahomwmed": "Carga (MW)",
+                "val_cmo": "CMO (R$/MWh)",
+                "regime_operacional": "Regime operacional",
+            },
+        )
+        regime_fig.update_traces(hovertemplate=(
+            "Regime operacional: %{customdata[0]}<br>"
+            "Data e hora: %{customdata[1]}<br>"
+            "Carga: %{customdata[2]} MW<br>"
+            "CMO: R$ %{customdata[3]}/MWh<extra></extra>"
+        ))
+        show_chart(themed_figure(regime_fig), width="stretch", theme=chart_theme)
     centroids = data["centroids"]
     centroids = centroids[centroids["id_subsistema"].astype(str) == subsystem]
     st.subheader("Centroides em unidades físicas")
@@ -915,7 +962,7 @@ if active_section == "Regimes operacionais":
             centroid_figure.update_xaxes(title_text="Grupo", row=row, col=col)
             centroid_figure.add_hline(y=0, line_color="#888888", line_width=1, row=row, col=col)
         centroid_figure.update_layout(
-            title=f"Características médias dos grupos — {subsystem}",
+            title=f"Características médias dos grupos ({subsystem})",
             height=850,
             margin={"t": 140, "b": 80, "l": 100, "r": 50},
             legend={"orientation": "h", "x": 0.5, "xanchor": "center",
@@ -1031,7 +1078,7 @@ if active_section == "Qualidade e origem":
     n_operational = sum(operational_negative.values())
     neg_col1, neg_col2 = st.columns(2)
     neg_col1.metric("Possíveis inconsistências físicas", f"{n_physical:,}".replace(",", "."))
-    neg_col1.caption("Valores negativos em carga ou geração; exigem verificação na fonte.")
+    neg_col1.caption("Valores negativos em carga ou geração.")
     neg_col2.metric("CMO negativo preservado", f"{n_operational:,}".replace(",", "."))
     neg_col2.caption("Ocorrência operacional mantida nos cálculos, sem substituição e sem penalidade na nota.")
     issue_summary = pd.DataFrame(micro_report.get("issue_summary", []))
