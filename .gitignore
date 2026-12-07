@@ -28,3 +28,38 @@ venv/
 .venv/
 env/
 .env
+
+# Credenciais e configurações privadas
+.env.*
+.streamlit/secrets.toml
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+*.kdbx
+
+# Materiais locais fora do escopo do repositório público
+/Mineração de Dados/
+/PG1/
+/Desenvolvimento/
+/TCC I*.pdf
+/PG2/REVISAO_BANCA.txt
+
+# Arquivos auxiliares da compilação LaTeX
+*.aux
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.bcf
+*.run.xml
+*.idx
+*.ilg
+*.ind
