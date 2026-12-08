@@ -24,7 +24,9 @@ def catalogar(start_year: int, end_year: int) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Audita o catálogo das fontes do ONS sem baixar os CSVs.")
+    parser = argparse.ArgumentParser(
+        description="Audita o catálogo das fontes do ONS sem baixar os CSVs."
+    )
     parser.add_argument("--start-year", type=int, default=datetime.now().year - 2)
     parser.add_argument("--end-year", type=int, default=datetime.now().year)
     args = parser.parse_args()

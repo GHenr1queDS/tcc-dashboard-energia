@@ -17,7 +17,9 @@ from tcc_energia.pipeline import GENERATION_TYPES, collect_and_build, write_json
 from tcc_energia.quality import audit_dataframe
 
 
-def gerar_artefatos(macro: pd.DataFrame, micro: pd.DataFrame, quality: dict, manifest: dict) -> None:
+def gerar_artefatos(
+    macro: pd.DataFrame, micro: pd.DataFrame, quality: dict, manifest: dict
+) -> None:
     print("Calculando indicadores elétricos e regimes operacionais regionalizados...")
     clusters = cluster_by_subsystem(micro)
     micro = clusters.clustered_data
@@ -27,34 +29,45 @@ def gerar_artefatos(macro: pd.DataFrame, micro: pd.DataFrame, quality: dict, man
     for subsystem in sorted(micro["id_subsistema"].dropna().astype(str).unique()):
         artifacts = train_forecast(micro, subsystem)
         joblib.dump(artifacts.model, ARTIFACT_DIR / f"random_forest_{subsystem}.joblib")
+        joblib.dump(artifacts.linear_model, ARTIFACT_DIR / f"regressao_linear_{subsystem}.joblib")
         forecast_metrics.append(artifacts.metrics.assign(id_subsistema=subsystem))
         backtests.append(artifacts.backtest_predictions)
         futures.append(artifacts.future_predictions)
         importances.append(artifacts.feature_importance)
-        model_metadata.append({
-            "id_subsistema": subsystem,
-            "training_start": artifacts.training_start,
-            "training_end": artifacts.training_end,
-            "training_rows": artifacts.training_rows,
-            "interval_90_residual_mw": artifacts.residual_quantile,
-            "champion_model": artifacts.champion_model,
-        })
+        model_metadata.append(
+            {
+                "id_subsistema": subsystem,
+                "training_start": artifacts.training_start,
+                "training_end": artifacts.training_end,
+                "training_rows": artifacts.training_rows,
+                "interval_90_residual_mw": artifacts.residual_quantile,
+                "champion_model": artifacts.champion_model,
+            }
+        )
 
     macro.to_csv(DATA_DIR / "matriz_macro.csv", index=False)
     micro.to_csv(DATA_DIR / "matriz_micro.csv", index=False)
     clusters.validation.to_csv(ARTIFACT_DIR / "validacao_clusters.csv", index=False)
     clusters.centroids.to_csv(ARTIFACT_DIR / "centroides_clusters.csv", index=False)
-    pd.concat(forecast_metrics, ignore_index=True).to_csv(ARTIFACT_DIR / "metricas_previsao.csv", index=False)
-    pd.concat(backtests, ignore_index=True).to_csv(ARTIFACT_DIR / "backtest_previsao.csv", index=False)
+    pd.concat(forecast_metrics, ignore_index=True).to_csv(
+        ARTIFACT_DIR / "metricas_previsao.csv", index=False
+    )
+    pd.concat(backtests, ignore_index=True).to_csv(
+        ARTIFACT_DIR / "backtest_previsao.csv", index=False
+    )
     pd.concat(futures, ignore_index=True).to_csv(ARTIFACT_DIR / "previsao_24h.csv", index=False)
-    pd.concat(importances, ignore_index=True).to_csv(ARTIFACT_DIR / "importancia_variaveis.csv", index=False)
+    pd.concat(importances, ignore_index=True).to_csv(
+        ARTIFACT_DIR / "importancia_variaveis.csv", index=False
+    )
     write_json(ARTIFACT_DIR / "qualidade_dados.json", quality)
     write_json(ARTIFACT_DIR / "manifesto_fontes.json", manifest)
     write_json(ARTIFACT_DIR / "metadados_modelos.json", model_metadata)
     print(f"Concluído. Artefatos gravados em {ARTIFACT_DIR}")
 
 
-def processar(start_year: int, end_year: int, force: bool = False, reuse_existing: bool = False) -> None:
+def processar(
+    start_year: int, end_year: int, force: bool = False, reuse_existing: bool = False
+) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     if reuse_existing:
@@ -108,11 +121,19 @@ def processar(start_year: int, end_year: int, force: bool = False, reuse_existin
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Pipeline reproduzível do TCC – dados abertos do ONS.")
+    parser = argparse.ArgumentParser(
+        description="Pipeline reproduzível do TCC – dados abertos do ONS."
+    )
     parser.add_argument("--start-year", type=int, default=max(2020, datetime.now().year - 3))
     parser.add_argument("--end-year", type=int, default=datetime.now().year)
-    parser.add_argument("--force", action="store_true", help="Baixa novamente arquivos já armazenados.")
-    parser.add_argument("--reuse-existing", action="store_true", help="Gera modelos com as matrizes locais, sem download.")
+    parser.add_argument(
+        "--force", action="store_true", help="Baixa novamente arquivos já armazenados."
+    )
+    parser.add_argument(
+        "--reuse-existing",
+        action="store_true",
+        help="Gera modelos com as matrizes locais, sem download.",
+    )
     args = parser.parse_args()
     if args.start_year > args.end_year:
         parser.error("--start-year deve ser menor ou igual a --end-year")

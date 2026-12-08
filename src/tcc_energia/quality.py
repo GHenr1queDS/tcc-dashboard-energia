@@ -92,7 +92,11 @@ def audit_dataframe(
             start, end = valid.min(), valid.max()
             reference = now if now is not None else pd.Timestamp.now(tz="UTC")
             reference = pd.Timestamp(reference)
-            reference = reference.tz_localize("UTC") if reference.tzinfo is None else reference.tz_convert("UTC")
+            reference = (
+                reference.tz_localize("UTC")
+                if reference.tzinfo is None
+                else reference.tz_convert("UTC")
+            )
             freshness_hours = max(0.0, (reference - end).total_seconds() / 3600)
 
     keys = list(key_columns or [c for c in (subsystem_col, timestamp_col) if c in frame])
@@ -137,7 +141,9 @@ def audit_dataframe(
     missing_total = sum(actionable_missing.values())
     not_applicable_total = sum(not_applicable.values())
     if missing_total:
-        warnings.append(f"{missing_total} valores ausentes relevantes; ausência não foi convertida em zero.")
+        warnings.append(
+            f"{missing_total} valores ausentes relevantes; ausência não foi convertida em zero."
+        )
     if not_applicable_total:
         warnings.append(
             f"{not_applicable_total} ausências classificadas como não aplicáveis; "
