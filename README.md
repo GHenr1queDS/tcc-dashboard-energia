@@ -2,8 +2,6 @@
 
 Dashboard desenvolvido em Python como Trabalho de Conclusão de Curso de Engenharia Elétrica da UFES. Integra dados públicos do Operador Nacional do Sistema Elétrico (ONS) para explorar os quatro subsistemas do SIN, prever a carga e identificar padrões operacionais.
 
-![Visão geral do painel](PG2/img/painel_visao_geral.png)
-
 ## Funcionalidades
 
 - Consulta de carga, geração por fonte, Custo Marginal de Operação (CMO) e intercâmbio.
@@ -75,9 +73,9 @@ Os scripts `1_extrator.py` e `4_auditor_api.py` são utilitários de consulta e 
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-## Documentação e contato
+## Contato
 
-A metodologia, os resultados e as limitações estão nos [arquivos do TCC](PG2/000_MAIN.tex). O painel utiliza dados históricos e tem finalidade acadêmica.
+O painel utiliza dados históricos e tem finalidade acadêmica.
 
 Autor: Gustavo Henrique Dias da Silva, Engenharia Elétrica, Universidade Federal do Espírito Santo.
 
