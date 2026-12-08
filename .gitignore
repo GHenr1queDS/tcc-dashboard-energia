@@ -40,11 +40,14 @@ env/
 *.kdbx
 
 # Materiais locais fora do escopo do repositório público
+/PG2/
+/Apresentacao/
 /Mineração de Dados/
 /PG1/
 /Desenvolvimento/
 /TCC I*.pdf
 /PG2/REVISAO_BANCA.txt
+*.pdf
 
 # Arquivos auxiliares da compilação LaTeX
 *.aux
