@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-
 if __name__ == "__main__":
     root = Path(__file__).parent
     print("Pipeline do TCC — comandos principais:\n")

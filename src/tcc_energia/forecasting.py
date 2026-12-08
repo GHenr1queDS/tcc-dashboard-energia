@@ -8,8 +8,10 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-
+from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 TARGET = "val_cargaenergiahomwmed"
 FEATURE_COLUMNS = (
@@ -34,6 +36,7 @@ FEATURE_COLUMNS = (
 class ForecastArtifacts:
     subsystem: str
     model: RandomForestRegressor
+    linear_model: Pipeline
     residual_quantile: float
     metrics: pd.DataFrame
     backtest_predictions: pd.DataFrame
@@ -81,7 +84,9 @@ def prepare_load_series(data: pd.DataFrame, subsystem: str) -> pd.Series:
     missing = required - set(data.columns)
     if missing:
         raise ValueError(f"Colunas ausentes para previsão: {sorted(missing)}")
-    frame = data.loc[data["id_subsistema"].astype(str) == str(subsystem), ["din_instante", TARGET]].copy()
+    frame = data.loc[
+        data["id_subsistema"].astype(str) == str(subsystem), ["din_instante", TARGET]
+    ].copy()
     frame["din_instante"] = pd.to_datetime(frame["din_instante"], errors="coerce")
     frame[TARGET] = pd.to_numeric(frame[TARGET], errors="coerce")
     frame = frame.dropna().sort_values("din_instante").drop_duplicates("din_instante", keep="last")
@@ -138,6 +143,10 @@ def _new_model() -> RandomForestRegressor:
     )
 
 
+def _new_linear_model() -> Pipeline:
+    return make_pipeline(StandardScaler(), LinearRegression())
+
+
 def _temporal_folds(frame: pd.DataFrame, n_splits: int, test_hours: int, min_train_hours: int):
     available_test = len(frame) - min_train_hours
     possible = max(0, available_test // test_hours)
@@ -166,12 +175,15 @@ def backtest_forecast(
     for fold, train, test in _temporal_folds(frame, n_splits, test_hours, min_train_hours):
         model = _new_model()
         model.fit(train[list(FEATURE_COLUMNS)], train["real_mw"])
+        linear_model = _new_linear_model()
+        linear_model.fit(train[list(FEATURE_COLUMNS)], train["real_mw"])
         fold_result = pd.DataFrame(
             {
                 "din_instante": test.index,
                 "fold": fold,
                 "real_mw": test["real_mw"].to_numpy(),
                 "Random Forest": model.predict(test[list(FEATURE_COLUMNS)]),
+                "Regressão linear": linear_model.predict(test[list(FEATURE_COLUMNS)]),
                 "Persistência 24h": test["persistencia_24h"].to_numpy(),
                 "Sazonal 168h": test["sazonal_168h"].to_numpy(),
                 "Média 24h/168h": test["media_sazonal"].to_numpy(),
@@ -180,21 +192,33 @@ def backtest_forecast(
         predictions.append(fold_result)
     backtest = pd.concat(predictions, ignore_index=True)
     metric_rows: list[dict] = []
-    for model_name in ("Random Forest", "Persistência 24h", "Sazonal 168h", "Média 24h/168h"):
+    for model_name in (
+        "Random Forest",
+        "Regressão linear",
+        "Persistência 24h",
+        "Sazonal 168h",
+        "Média 24h/168h",
+    ):
         values = regression_metrics(backtest["real_mw"], backtest[model_name])
         metric_rows.append({"modelo": model_name, **values, "amostras": len(backtest)})
     metrics = pd.DataFrame(metric_rows).sort_values("mae_mw").reset_index(drop=True)
     return metrics, backtest
 
 
-def train_forecast(data: pd.DataFrame, subsystem: str, horizon_hours: int = 24) -> ForecastArtifacts:
+def train_forecast(
+    data: pd.DataFrame, subsystem: str, horizon_hours: int = 24
+) -> ForecastArtifacts:
     series = prepare_load_series(data, subsystem)
     metrics, backtest = backtest_forecast(series)
     frame = supervised_frame(series)
 
     model = _new_model()
     model.fit(frame[list(FEATURE_COLUMNS)], frame["real_mw"])
-    future_index = pd.date_range(series.dropna().index.max() + timedelta(hours=1), periods=horizon_hours, freq="1h")
+    linear_model = _new_linear_model()
+    linear_model.fit(frame[list(FEATURE_COLUMNS)], frame["real_mw"])
+    future_index = pd.date_range(
+        series.dropna().index.max() + timedelta(hours=1), periods=horizon_hours, freq="1h"
+    )
     future_features = make_features(series, future_index)
     if future_features[list(FEATURE_COLUMNS)].isna().any(axis=None):
         raise ValueError("Há lacunas recentes que impedem a previsão das próximas 24 horas.")
@@ -202,12 +226,17 @@ def train_forecast(data: pd.DataFrame, subsystem: str, horizon_hours: int = 24) 
     champion_model = str(metrics.iloc[0]["modelo"])
     candidate_predictions = {
         "Random Forest": rf_prediction,
+        "Regressão linear": linear_model.predict(future_features[list(FEATURE_COLUMNS)]),
         "Persistência 24h": future_features["carga_lag_24h"].to_numpy(),
         "Sazonal 168h": future_features["carga_lag_168h"].to_numpy(),
-        "Média 24h/168h": future_features[["carga_lag_24h", "carga_lag_168h"]].mean(axis=1).to_numpy(),
+        "Média 24h/168h": future_features[["carga_lag_24h", "carga_lag_168h"]]
+        .mean(axis=1)
+        .to_numpy(),
     }
     predicted = candidate_predictions[champion_model]
-    residual_quantile = float(np.quantile(np.abs(backtest["real_mw"] - backtest[champion_model]), 0.9))
+    residual_quantile = float(
+        np.quantile(np.abs(backtest["real_mw"] - backtest[champion_model]), 0.9)
+    )
     future = pd.DataFrame(
         {
             "id_subsistema": subsystem,
@@ -215,6 +244,7 @@ def train_forecast(data: pd.DataFrame, subsystem: str, horizon_hours: int = 24) 
             "modelo_recomendado": champion_model,
             "previsao_mw": predicted,
             "previsao_random_forest_mw": candidate_predictions["Random Forest"],
+            "previsao_regressao_linear_mw": candidate_predictions["Regressão linear"],
             "previsao_persistencia_24h_mw": candidate_predictions["Persistência 24h"],
             "previsao_sazonal_168h_mw": candidate_predictions["Sazonal 168h"],
             "previsao_media_sazonal_mw": candidate_predictions["Média 24h/168h"],
@@ -228,6 +258,7 @@ def train_forecast(data: pd.DataFrame, subsystem: str, horizon_hours: int = 24) 
     return ForecastArtifacts(
         subsystem=subsystem,
         model=model,
+        linear_model=linear_model,
         residual_quantile=residual_quantile,
         metrics=metrics,
         backtest_predictions=backtest.assign(id_subsistema=subsystem),

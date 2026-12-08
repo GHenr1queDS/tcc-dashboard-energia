@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pandas as pd
 
-
 QUALITY_DATASET_LABELS = {
     "matriz_macro": "Matriz diária",
     "matriz_micro": "Matriz horária",
@@ -103,7 +102,9 @@ def summarize_nuclear_by_semester(data: pd.DataFrame) -> pd.DataFrame:
         + ("" if row["periodo_completo"] else " (parcial)"),
         axis=1,
     )
-    summary["situação"] = summary["periodo_completo"].map({True: "Semestre completo", False: "Período parcial"})
+    summary["situação"] = summary["periodo_completo"].map(
+        {True: "Semestre completo", False: "Período parcial"}
+    )
     return summary
 
 
@@ -117,7 +118,17 @@ def sample_valid_regimes(data: pd.DataFrame, max_rows: int = 3000) -> pd.DataFra
     return valid.sample(n=max_rows, random_state=42)
 
 
-def summarize_interchange_behavior(data: pd.DataFrame, dominance_threshold: float = 0.60) -> pd.DataFrame:
+def cluster_display_labels(values: pd.Series) -> pd.Series:
+    """Identifica os grupos sem atribuir uma ordem de solicitação ou custo."""
+    numbers = pd.to_numeric(values, errors="coerce")
+    return numbers.map(lambda value: f"Grupo {int(value)}" if pd.notna(value) else pd.NA).astype(
+        "string"
+    )
+
+
+def summarize_interchange_behavior(
+    data: pd.DataFrame, dominance_threshold: float = 0.60
+) -> pd.DataFrame:
     """Resume o sentido do intercâmbio sem confundir saldo médio com predominância temporal."""
     required = {"id_subsistema", "saldo_intercambio_mw"}
     if not required.issubset(data.columns):
@@ -127,13 +138,17 @@ def summarize_interchange_behavior(data: pd.DataFrame, dominance_threshold: floa
         return pd.DataFrame()
     valid["hora_importadora"] = valid["saldo_intercambio_mw"] > 0
     valid["hora_exportadora"] = valid["saldo_intercambio_mw"] < 0
-    summary = valid.groupby("id_subsistema").agg(
-        saldo_intercambio_medio_mw=("saldo_intercambio_mw", "mean"),
-        saldo_intercambio_mediano_mw=("saldo_intercambio_mw", "median"),
-        horas_analisadas=("saldo_intercambio_mw", "size"),
-        fracao_horas_importadoras=("hora_importadora", "mean"),
-        fracao_horas_exportadoras=("hora_exportadora", "mean"),
-    ).reset_index()
+    summary = (
+        valid.groupby("id_subsistema")
+        .agg(
+            saldo_intercambio_medio_mw=("saldo_intercambio_mw", "mean"),
+            saldo_intercambio_mediano_mw=("saldo_intercambio_mw", "median"),
+            horas_analisadas=("saldo_intercambio_mw", "size"),
+            fracao_horas_importadoras=("hora_importadora", "mean"),
+            fracao_horas_exportadoras=("hora_exportadora", "mean"),
+        )
+        .reset_index()
+    )
     summary["horas_importadoras_pct"] = 100 * summary["fracao_horas_importadoras"]
     summary["horas_exportadoras_pct"] = 100 * summary["fracao_horas_exportadoras"]
 

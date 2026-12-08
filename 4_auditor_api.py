@@ -20,7 +20,9 @@ def auditar() -> int:
                 str(resource.get("format", "")).upper() == "CSV"
                 for resource in metadata.get("resources", [])
             )
-            print(f"OK  {logical_name:<18} {dataset_id:<20} CSVs: {csv_count:<3} atualização: {metadata.get('metadata_modified', 'N/D')}")
+            print(
+                f"OK  {logical_name:<18} {dataset_id:<20} CSVs: {csv_count:<3} atualização: {metadata.get('metadata_modified', 'N/D')}"
+            )
         except Exception as error:
             failures += 1
             print(f"ERRO {logical_name:<18} {dataset_id:<20} {error}")

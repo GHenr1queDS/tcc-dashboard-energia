@@ -14,7 +14,6 @@ from sklearn.metrics import (
 )
 from sklearn.preprocessing import RobustScaler
 
-
 BASE_FEATURES = ("fator_carga_observado", "val_cmo", "rampa_carga_pct_h")
 
 
@@ -38,14 +37,21 @@ def add_electrical_indicators(data: pd.DataFrame) -> pd.DataFrame:
     frame.loc[elapsed != timedelta(hours=1), "rampa_carga_mw_h"] = np.nan
     previous = group["val_cargaenergiahomwmed"].shift(1).replace(0, np.nan)
     frame["rampa_carga_pct_h"] = 100 * frame["rampa_carga_mw_h"] / previous
-    for source, target in (("rampa_carga_pct_h", "escore_anomalia_rampa"), ("val_cmo", "escore_anomalia_cmo")):
+    for source, target in (
+        ("rampa_carga_pct_h", "escore_anomalia_rampa"),
+        ("val_cmo", "escore_anomalia_cmo"),
+    ):
         median = group[source].transform("median")
         absolute_deviation = (frame[source] - median).abs()
-        mad = absolute_deviation.groupby(frame["id_subsistema"]).transform("median").replace(0, np.nan)
+        mad = (
+            absolute_deviation.groupby(frame["id_subsistema"])
+            .transform("median")
+            .replace(0, np.nan)
+        )
         frame[target] = 0.6745 * (frame[source] - median) / mad
-    frame["anomalia_operacional"] = (
-        frame["escore_anomalia_rampa"].abs().ge(3.5) | frame["escore_anomalia_cmo"].abs().ge(3.5)
-    )
+    frame["anomalia_operacional"] = frame["escore_anomalia_rampa"].abs().ge(3.5) | frame[
+        "escore_anomalia_cmo"
+    ].abs().ge(3.5)
 
     generation_columns = [
         c for c in ("Eólica", "Hidroelétrica", "Nuclear", "Solar", "Térmica") if c in frame
@@ -73,7 +79,10 @@ def add_electrical_indicators(data: pd.DataFrame) -> pd.DataFrame:
 
 def _cluster_features(frame: pd.DataFrame) -> list[str]:
     features = [c for c in BASE_FEATURES if c in frame]
-    if "participacao_termica_pct" in frame and frame["participacao_termica_pct"].notna().mean() >= 0.7:
+    if (
+        "participacao_termica_pct" in frame
+        and frame["participacao_termica_pct"].notna().mean() >= 0.7
+    ):
         features.append("participacao_termica_pct")
     return features
 
@@ -88,18 +97,28 @@ def _stability_score(values: np.ndarray, k: int, reference: np.ndarray) -> float
     return float(np.mean(scores))
 
 
-def _fit_region(region: pd.DataFrame, k_values: range) -> tuple[pd.DataFrame, list[dict], pd.DataFrame]:
-    features = _cluster_features(region)
-    usable = region.dropna(subset=features).copy()
-    if len(usable) < 100:
-        raise ValueError("Menos de 100 observações completas para clusterização.")
+def prepare_cluster_inputs(
+    data: pd.DataFrame, features: list[str]
+) -> tuple[np.ndarray, RobustScaler]:
+    """Prepara a mesma geometria para o ajuste e sua visualização posterior."""
     # Evita que poucos outliers criem artificialmente clusters minúsculos.
-    winsorized = usable[features].copy()
+    winsorized = data[features].copy()
     for column in features:
         lower, upper = winsorized[column].quantile([0.01, 0.99])
         winsorized[column] = winsorized[column].clip(lower, upper)
     scaler = RobustScaler()
     values = scaler.fit_transform(winsorized)
+    return values, scaler
+
+
+def _fit_region(
+    region: pd.DataFrame, k_values: range
+) -> tuple[pd.DataFrame, list[dict], pd.DataFrame]:
+    features = _cluster_features(region)
+    usable = region.dropna(subset=features).copy()
+    if len(usable) < 100:
+        raise ValueError("Menos de 100 observações completas para clusterização.")
+    values, scaler = prepare_cluster_inputs(usable, features)
     candidates: list[tuple[float, int, KMeans, dict]] = []
     validation: list[dict] = []
     for k in k_values:
@@ -110,7 +129,11 @@ def _fit_region(region: pd.DataFrame, k_values: range) -> tuple[pd.DataFrame, li
         shares = pd.Series(labels).value_counts(normalize=True)
         row = {
             "k": k,
-            "silhouette": float(silhouette_score(values, labels, sample_size=min(2000, len(values)), random_state=42)),
+            "silhouette": float(
+                silhouette_score(
+                    values, labels, sample_size=min(2000, len(values)), random_state=42
+                )
+            ),
             "davies_bouldin": float(davies_bouldin_score(values, labels)),
             "calinski_harabasz": float(calinski_harabasz_score(values, labels)),
             "menor_cluster_pct": float(shares.min() * 100),
@@ -124,11 +147,17 @@ def _fit_region(region: pd.DataFrame, k_values: range) -> tuple[pd.DataFrame, li
     _, selected_k, selected, _ = max(candidates, key=lambda item: item[0])
     usable["cluster_id"] = selected.labels_
 
-    raw_centroids = pd.DataFrame(scaler.inverse_transform(selected.cluster_centers_), columns=features)
+    raw_centroids = pd.DataFrame(
+        scaler.inverse_transform(selected.cluster_centers_), columns=features
+    )
     raw_centroids["cluster_id"] = range(selected_k)
     normalized_load = raw_centroids.get("fator_carga_observado", 0)
-    normalized_cmo = raw_centroids.get("val_cmo", 0) / max(float(raw_centroids.get("val_cmo", pd.Series([1])).max()), 1)
-    ramp = raw_centroids.get("rampa_carga_pct_h", 0).abs() / max(float(raw_centroids.get("rampa_carga_pct_h", pd.Series([1])).abs().max()), 1)
+    normalized_cmo = raw_centroids.get("val_cmo", 0) / max(
+        float(raw_centroids.get("val_cmo", pd.Series([1])).max()), 1
+    )
+    ramp = raw_centroids.get("rampa_carga_pct_h", 0).abs() / max(
+        float(raw_centroids.get("rampa_carga_pct_h", pd.Series([1])).abs().max()), 1
+    )
     raw_centroids["indice_regime"] = normalized_load + normalized_cmo + 0.25 * ramp
     order = raw_centroids.sort_values("indice_regime")["cluster_id"].tolist()
     labels = {}
